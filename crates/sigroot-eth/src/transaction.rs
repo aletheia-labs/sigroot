@@ -1,4 +1,5 @@
-use crate::{Address, ChainId, U256};
+use crate::rlp::{self, Reader, Sink};
+use crate::{Address, ChainId, Error, Signature, U256};
 
 /// Fields shared by supported transaction types.
 pub trait Transaction {
@@ -21,43 +22,34 @@ pub trait Transaction {
 	}
 }
 
-with_tx! {
-	use crate::Error;
+/// Maximum encoded transaction size accepted by decoders.
+pub const MAX_TX_LEN: usize = 131_072;
 
-	/// Maximum encoded transaction size accepted by decoders.
-	pub const MAX_TX_LEN: usize = 131_072;
-
-	pub(crate) const fn check_len(bytes: &[u8]) -> Result<(), Error> {
-		if bytes.len() > MAX_TX_LEN { Err(Error::LimitExceeded) } else { Ok(()) }
-	}
+pub(crate) const fn check_len(bytes: &[u8]) -> Result<(), Error> {
+	if bytes.len() > MAX_TX_LEN { Err(Error::LimitExceeded) } else { Ok(()) }
 }
 
-with_access_list! {
-	use crate::Signature;
-	use crate::rlp::{self, Reader, Sink};
-
-	pub(crate) fn typed_list(bytes: &[u8], ty: u8) -> Result<Reader<'_>, Error> {
-		let (&first, rest) = bytes.split_first().ok_or(Error::InvalidEncoding)?;
-		if first != ty {
-			return Err(Error::Unsupported);
-		}
-		rlp::single_list(rest)
+pub(crate) fn typed_list(bytes: &[u8], ty: u8) -> Result<Reader<'_>, Error> {
+	let (&first, rest) = bytes.split_first().ok_or(Error::InvalidEncoding)?;
+	if first != ty {
+		return Err(Error::Unsupported);
 	}
+	rlp::single_list(rest)
+}
 
-	pub(crate) fn write_signature(s: &mut dyn Sink, signature: &Signature) -> Result<(), Error> {
-		rlp::u64(s, u64::from(signature.y_parity()))?;
-		rlp::uint(s, signature.r())?;
-		rlp::uint(s, signature.s())
-	}
+pub(crate) fn write_signature(s: &mut dyn Sink, signature: &Signature) -> Result<(), Error> {
+	rlp::u64(s, u64::from(signature.y_parity()))?;
+	rlp::uint(s, signature.r())?;
+	rlp::uint(s, signature.s())
+}
 
-	pub(crate) fn read_signature(list: &mut Reader<'_>) -> Result<Signature, Error> {
-		let y_parity = match list.u64()? {
-			0 => false,
-			1 => true,
-			_ => return Err(Error::InvalidSignature),
-		};
-		let r = list.uint()?;
-		let s = list.uint()?;
-		Signature::new(r, s, y_parity)
-	}
+pub(crate) fn read_signature(list: &mut Reader<'_>) -> Result<Signature, Error> {
+	let y_parity = match list.u64()? {
+		0 => false,
+		1 => true,
+		_ => return Err(Error::InvalidSignature),
+	};
+	let r = list.uint()?;
+	let s = list.uint()?;
+	Signature::new(r, s, y_parity)
 }

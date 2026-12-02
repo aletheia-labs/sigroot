@@ -47,39 +47,36 @@ fn copy(out: &mut [u8], bytes: &[u8]) {
 	}
 }
 
-#[cfg(feature = "verify")]
-with_payload! {
-	impl crate::Signature {
-		/// Recovers the public key that produced this signature over `payload`.
-		///
-		/// # Errors
-		///
-		/// Returns [`Error::InvalidSignature`] if no key can be recovered.
-		pub fn recover(&self, payload: crate::Payload<'_>) -> Result<PublicKey, Error> {
-			use k256::ecdsa::{RecoveryId, Signature, VerifyingKey};
+impl crate::Signature {
+	/// Recovers the public key that produced this signature over `payload`.
+	///
+	/// # Errors
+	///
+	/// Returns [`Error::InvalidSignature`] if no key can be recovered.
+	pub fn recover(&self, payload: crate::Payload<'_>) -> Result<PublicKey, Error> {
+		use k256::ecdsa::{RecoveryId, Signature, VerifyingKey};
 
-			let hash = payload.signing_hash()?;
-			let signature =
-				Signature::from_scalars(*self.r(), *self.s()).map_err(|_| Error::InvalidSignature)?;
-			let id = RecoveryId::new(self.y_parity(), false);
-			let key = VerifyingKey::recover_from_prehash(&hash, &signature, id)
-				.map_err(|_| Error::InvalidSignature)?;
-			Ok(PublicKey(key.into()))
-		}
+		let hash = payload.signing_hash()?;
+		let signature =
+			Signature::from_scalars(*self.r(), *self.s()).map_err(|_| Error::InvalidSignature)?;
+		let id = RecoveryId::new(self.y_parity(), false);
+		let key = VerifyingKey::recover_from_prehash(&hash, &signature, id)
+			.map_err(|_| Error::InvalidSignature)?;
+		Ok(PublicKey(key.into()))
 	}
+}
 
-	impl PublicKey {
-		/// Checks that `signature` over `payload` was produced by this key.
-		///
-		/// # Errors
-		///
-		/// Returns [`Error::InvalidSignature`] otherwise.
-		pub fn verify(
-			&self,
-			payload: crate::Payload<'_>,
-			signature: &crate::Signature,
-		) -> Result<(), Error> {
-			if signature.recover(payload)? == *self { Ok(()) } else { Err(Error::InvalidSignature) }
-		}
+impl PublicKey {
+	/// Checks that `signature` over `payload` was produced by this key.
+	///
+	/// # Errors
+	///
+	/// Returns [`Error::InvalidSignature`] otherwise.
+	pub fn verify(
+		&self,
+		payload: crate::Payload<'_>,
+		signature: &crate::Signature,
+	) -> Result<(), Error> {
+		if signature.recover(payload)? == *self { Ok(()) } else { Err(Error::InvalidSignature) }
 	}
 }

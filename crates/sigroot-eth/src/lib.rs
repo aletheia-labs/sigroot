@@ -2,40 +2,6 @@
 
 #![no_std]
 
-#[cfg(all(
-	feature = "alloc",
-	any(feature = "tx-legacy", feature = "tx-eip2930", feature = "tx-eip1559"),
-))]
-extern crate alloc;
-
-macro_rules! with_payload {
-	($($item:item)*) => {$(
-		#[cfg(any(
-			feature = "eip191",
-			feature = "tx-legacy",
-			feature = "tx-eip2930",
-			feature = "tx-eip1559",
-			feature = "unchecked-prehash",
-		))]
-		$item
-	)*};
-}
-
-macro_rules! with_tx {
-	($($item:item)*) => {$(
-		#[cfg(any(feature = "tx-legacy", feature = "tx-eip2930", feature = "tx-eip1559"))]
-		$item
-	)*};
-}
-
-macro_rules! with_access_list {
-	($($item:item)*) => {$(
-		#[cfg(any(feature = "tx-eip2930", feature = "tx-eip1559"))]
-		$item
-	)*};
-}
-
-#[cfg(any(feature = "tx-legacy", feature = "tx-eip2930", feature = "tx-eip1559"))]
 macro_rules! impl_tx {
 	($ty:ident) => {
 		impl<'a> $ty<'a> {
@@ -122,105 +88,49 @@ macro_rules! impl_tx {
 				crate::transaction::check_len(bytes)?;
 				Self::read_signed(bytes)
 			}
-
-			/// Unsigned encoding.
-			///
-			/// # Errors
-			///
-			/// Returns an error if the transaction cannot be encoded.
-			#[cfg(feature = "alloc")]
-			pub fn unsigned_to_vec(&self) -> Result<alloc::vec::Vec<u8>, crate::Error> {
-				let mut out = alloc::vec::Vec::with_capacity(self.unsigned_len()?);
-				self.write_unsigned(&mut out)?;
-				Ok(out)
-			}
-
-			/// Signed encoding.
-			///
-			/// # Errors
-			///
-			/// Returns an error if the transaction cannot be encoded.
-			#[cfg(feature = "alloc")]
-			pub fn signed_to_vec(
-				&self,
-				signature: &crate::Signature,
-			) -> Result<alloc::vec::Vec<u8>, crate::Error> {
-				let mut out = alloc::vec::Vec::with_capacity(self.signed_len(signature)?);
-				self.write_signed(signature, &mut out)?;
-				Ok(out)
-			}
 		}
 	};
 }
 
-mod chain;
-mod signature;
-mod uint;
-
-#[cfg(feature = "address")]
+mod access_list;
 mod address;
-#[cfg(feature = "tx-eip1559")]
+mod chain;
 mod eip1559;
-#[cfg(feature = "eip191")]
 mod eip191;
-#[cfg(feature = "tx-eip2930")]
 mod eip2930;
-#[cfg(feature = "erc20")]
 mod erc20;
-#[cfg(feature = "hd")]
+#[cfg(feature = "mnemonic")]
 pub mod hd;
-#[cfg(any(feature = "address", feature = "eip191"))]
 mod keccak;
 #[cfg(feature = "keys")]
 mod keys;
-#[cfg(feature = "tx-legacy")]
 mod legacy;
-#[cfg(feature = "policy")]
 mod policy;
-#[cfg(feature = "pubkey")]
+#[cfg(feature = "verify")]
 mod pubkey;
-#[cfg(feature = "address")]
+mod rlp;
+mod signature;
 mod transaction;
+mod uint;
 
-with_access_list! {
-	mod access_list;
-	pub use access_list::{AccessList, AccessListItem, AccessListIter, StorageKeys};
-}
-
-with_tx! {
-	mod rlp;
-	pub use transaction::MAX_TX_LEN;
-}
-
-#[cfg(feature = "address")]
+pub use access_list::{AccessList, AccessListItem, AccessListIter, StorageKeys};
 pub use address::Address;
 pub use chain::ChainId;
-#[cfg(feature = "eip191")]
 pub use eip191::PersonalMessage;
-#[cfg(feature = "tx-eip1559")]
 pub use eip1559::Eip1559Tx;
-#[cfg(feature = "tx-eip2930")]
 pub use eip2930::Eip2930Tx;
-#[cfg(feature = "erc20")]
 pub use erc20::Erc20Call;
 #[cfg(feature = "keys")]
 pub use keys::SigningKey;
-#[cfg(feature = "tx-legacy")]
 pub use legacy::LegacyTx;
-#[cfg(feature = "policy")]
 pub use policy::{Calls, Policy, Violation};
-#[cfg(feature = "pubkey")]
+#[cfg(feature = "verify")]
 pub use pubkey::PublicKey;
-pub use signature::Signature;
 #[cfg(feature = "unchecked-prehash")]
 pub use signature::UncheckedPrehash;
+pub use signature::{Payload, Signature, Signer};
 #[cfg(feature = "std")]
 pub use sigroot_core::OsEntropy;
 pub use sigroot_core::{Entropy, Error, Secret};
-#[cfg(feature = "address")]
-pub use transaction::Transaction;
+pub use transaction::{MAX_TX_LEN, Transaction};
 pub use uint::U256;
-
-with_payload! {
-	pub use signature::{Payload, Signer};
-}

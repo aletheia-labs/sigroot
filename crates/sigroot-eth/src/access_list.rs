@@ -1,4 +1,4 @@
-use crate::rlp::{self, Reader, SliceSink, Sink};
+use crate::rlp::{self, Reader, Sink, SliceSink};
 use crate::{Address, Error};
 
 /// EIP-2930 access list, held as its validated RLP encoding.
@@ -97,7 +97,8 @@ impl<'a> AccessList<'a> {
 			}
 			item.finish()?;
 		}
-		let len = start.len().checked_sub(reader.remaining().len()).ok_or(Error::InvalidEncoding)?;
+		let len =
+			start.len().checked_sub(reader.remaining().len()).ok_or(Error::InvalidEncoding)?;
 		start.get(..len).map(Self).ok_or(Error::InvalidEncoding)
 	}
 
