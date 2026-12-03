@@ -4,6 +4,8 @@ A modular Rust wallet core for offline signing and multichain self-custody.
 
 > **Status: pre-alpha.** Not audited, not for use with real assets.
 
+See [SECURITY.md](SECURITY.md) for how to report problems and what is out of scope.
+
 ## Vision
 
 sigroot is a minimal Rust library for building secure cryptocurrency wallets. Its purpose is to provide a small, understandable, and verifiable foundation for key management, address handling, transaction authorization, and offline signing.
