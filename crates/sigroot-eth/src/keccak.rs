@@ -1,24 +1,11 @@
 use sha3::{Digest, Keccak256};
 
-#[cfg(feature = "address")]
 pub(crate) fn keccak256(data: &[u8]) -> [u8; 32] {
 	Keccak256::digest(data).into()
 }
 
-#[cfg(any(
-	feature = "eip191",
-	feature = "tx-legacy",
-	feature = "tx-eip2930",
-	feature = "tx-eip1559",
-))]
 pub(crate) struct Keccak(Keccak256);
 
-#[cfg(any(
-	feature = "eip191",
-	feature = "tx-legacy",
-	feature = "tx-eip2930",
-	feature = "tx-eip1559",
-))]
 impl Keccak {
 	pub(crate) fn new() -> Self {
 		Self(Keccak256::new())
@@ -33,7 +20,6 @@ impl Keccak {
 	}
 }
 
-#[cfg(feature = "eip191")]
 impl core::fmt::Write for Keccak {
 	fn write_str(&mut self, s: &str) -> core::fmt::Result {
 		self.update(s.as_bytes());

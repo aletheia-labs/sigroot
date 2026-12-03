@@ -10,18 +10,4 @@ publish.workspace = true
 
 [dependencies]
 sigroot-core.workspace = true
-sigroot-eth = { workspace = true, features = [
-	"address",
-	"pubkey",
-	"verify",
-	"keys",
-	"hd",
-	"mnemonic",
-	"eip191",
-	"tx-legacy",
-	"tx-eip2930",
-	"tx-eip1559",
-	"erc20",
-	"policy",
-	"unchecked-prehash",
-] }
+sigroot-eth = { workspace = true, features = ["mnemonic", "unchecked-prehash"] }

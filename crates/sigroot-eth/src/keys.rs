@@ -56,16 +56,14 @@ impl fmt::Debug for SigningKey {
 	}
 }
 
-with_payload! {
-	impl crate::Signer for SigningKey {
-		fn sign(&self, payload: crate::Payload<'_>) -> Result<crate::Signature, Error> {
-			let hash = payload.signing_hash()?;
-			let (signature, id) = self.0.sign_prehash_recoverable(&hash);
-			if id.is_x_reduced() {
-				return Err(Error::InvalidSignature);
-			}
-			let (r, s) = signature.split_bytes();
-			crate::Signature::new(r.into(), s.into(), id.is_y_odd())
+impl crate::Signer for SigningKey {
+	fn sign(&self, payload: crate::Payload<'_>) -> Result<crate::Signature, Error> {
+		let hash = payload.signing_hash()?;
+		let (signature, id) = self.0.sign_prehash_recoverable(&hash);
+		if id.is_x_reduced() {
+			return Err(Error::InvalidSignature);
 		}
+		let (r, s) = signature.split_bytes();
+		crate::Signature::new(r.into(), s.into(), id.is_y_odd())
 	}
 }

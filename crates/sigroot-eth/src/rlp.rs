@@ -1,6 +1,3 @@
-#[cfg(feature = "alloc")]
-use alloc::vec::Vec;
-
 use crate::keccak::Keccak;
 use crate::{Address, Error, U256};
 
@@ -38,7 +35,6 @@ impl<'a> SliceSink<'a> {
 		self.len
 	}
 
-	#[cfg(any(feature = "tx-eip2930", feature = "tx-eip1559"))]
 	pub(crate) fn into_written(self) -> &'a [u8] {
 		let buf: &'a [u8] = self.buf;
 		buf.get(..self.len).unwrap_or(&[])
@@ -61,14 +57,6 @@ impl Sink for Keccak {
 	}
 }
 
-#[cfg(feature = "alloc")]
-impl Sink for Vec<u8> {
-	fn put(&mut self, bytes: &[u8]) -> Result<(), Error> {
-		self.extend_from_slice(bytes);
-		Ok(())
-	}
-}
-
 fn strip(be: &[u8]) -> &[u8] {
 	let zeros = be.iter().take_while(|&&b| b == 0).count();
 	be.get(zeros..).unwrap_or(&[])
@@ -76,7 +64,9 @@ fn strip(be: &[u8]) -> &[u8] {
 
 fn header(s: &mut dyn Sink, offset: u8, len: usize) -> Result<(), Error> {
 	match u8::try_from(len) {
-		Ok(short) if short < 56 => s.put(&[offset.checked_add(short).ok_or(Error::LimitExceeded)?]),
+		Ok(short) if short < 56 => {
+			s.put(&[offset.checked_add(short).ok_or(Error::LimitExceeded)?])
+		},
 		_ => {
 			let be = u64::try_from(len).map_err(|_| Error::LimitExceeded)?.to_be_bytes();
 			let len_bytes = strip(&be);
@@ -145,12 +135,10 @@ impl<'a> Reader<'a> {
 		Self(bytes)
 	}
 
-	#[cfg(any(feature = "tx-eip2930", feature = "tx-eip1559"))]
 	pub(crate) const fn remaining(&self) -> &'a [u8] {
 		self.0
 	}
 
-	#[cfg(any(feature = "tx-eip2930", feature = "tx-eip1559"))]
 	pub(crate) const fn is_empty(&self) -> bool {
 		self.0.is_empty()
 	}
@@ -224,7 +212,6 @@ impl<'a> Reader<'a> {
 		self.uint().map(U256::from_be_bytes)
 	}
 
-	#[cfg(any(feature = "tx-eip2930", feature = "tx-eip1559"))]
 	pub(crate) fn address(&mut self) -> Result<Address, Error> {
 		let bytes = self.bytes()?.try_into().map_err(|_| Error::InvalidEncoding)?;
 		Ok(Address::from_bytes(bytes))

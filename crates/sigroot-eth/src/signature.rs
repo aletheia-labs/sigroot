@@ -78,57 +78,47 @@ impl Signature {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UncheckedPrehash(pub [u8; 32]);
 
-with_payload! {
-	/// Typed payload accepted by a [`Signer`].
-	#[non_exhaustive]
-	#[derive(Clone, Copy, Debug)]
-	pub enum Payload<'a> {
-		/// EIP-191 `personal_sign` message.
-		#[cfg(feature = "eip191")]
-		PersonalMessage(&'a crate::PersonalMessage<'a>),
-		/// Legacy EIP-155 transaction.
-		#[cfg(feature = "tx-legacy")]
-		Legacy(&'a crate::LegacyTx<'a>),
-		/// EIP-2930 transaction.
-		#[cfg(feature = "tx-eip2930")]
-		Eip2930(&'a crate::Eip2930Tx<'a>),
-		/// EIP-1559 transaction.
-		#[cfg(feature = "tx-eip1559")]
-		Eip1559(&'a crate::Eip1559Tx<'a>),
-		/// Raw digest without interpretation.
-		#[cfg(feature = "unchecked-prehash")]
-		UncheckedPrehash(&'a UncheckedPrehash),
-	}
+/// Typed payload accepted by a [`Signer`].
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug)]
+pub enum Payload<'a> {
+	/// EIP-191 `personal_sign` message.
+	PersonalMessage(&'a crate::PersonalMessage<'a>),
+	/// Legacy EIP-155 transaction.
+	Legacy(&'a crate::LegacyTx<'a>),
+	/// EIP-2930 transaction.
+	Eip2930(&'a crate::Eip2930Tx<'a>),
+	/// EIP-1559 transaction.
+	Eip1559(&'a crate::Eip1559Tx<'a>),
+	/// Raw digest without interpretation.
+	#[cfg(feature = "unchecked-prehash")]
+	UncheckedPrehash(&'a UncheckedPrehash),
+}
 
-	impl Payload<'_> {
-		/// Hash signed for this payload.
-		///
-		/// # Errors
-		///
-		/// Returns an error if the payload cannot be encoded.
-		pub fn signing_hash(&self) -> Result<[u8; 32], Error> {
-			match self {
-				#[cfg(feature = "eip191")]
-				Self::PersonalMessage(message) => message.signing_hash(),
-				#[cfg(feature = "tx-legacy")]
-				Self::Legacy(tx) => tx.signing_hash(),
-				#[cfg(feature = "tx-eip2930")]
-				Self::Eip2930(tx) => tx.signing_hash(),
-				#[cfg(feature = "tx-eip1559")]
-				Self::Eip1559(tx) => tx.signing_hash(),
-				#[cfg(feature = "unchecked-prehash")]
-				Self::UncheckedPrehash(prehash) => Ok(prehash.0),
-			}
+impl Payload<'_> {
+	/// Hash signed for this payload.
+	///
+	/// # Errors
+	///
+	/// Returns an error if the payload cannot be encoded.
+	pub fn signing_hash(&self) -> Result<[u8; 32], Error> {
+		match self {
+			Self::PersonalMessage(message) => message.signing_hash(),
+			Self::Legacy(tx) => tx.signing_hash(),
+			Self::Eip2930(tx) => tx.signing_hash(),
+			Self::Eip1559(tx) => tx.signing_hash(),
+			#[cfg(feature = "unchecked-prehash")]
+			Self::UncheckedPrehash(prehash) => Ok(prehash.0),
 		}
 	}
+}
 
-	/// Produces signatures over typed payloads.
-	pub trait Signer {
-		/// Signs `payload`.
-		///
-		/// # Errors
-		///
-		/// Returns an error if the payload cannot be encoded or the signer refuses or fails.
-		fn sign(&self, payload: Payload<'_>) -> Result<Signature, Error>;
-	}
+/// Produces signatures over typed payloads.
+pub trait Signer {
+	/// Signs `payload`.
+	///
+	/// # Errors
+	///
+	/// Returns an error if the payload cannot be encoded or the signer refuses or fails.
+	fn sign(&self, payload: Payload<'_>) -> Result<Signature, Error>;
 }

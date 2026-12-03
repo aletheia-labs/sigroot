@@ -14,8 +14,8 @@ Today nothing can be trusted by default: not dependencies, not toolchains, not b
 
 ## Principles
 
-- **Nothing is on by default.** Every capability is opted into by name.
-- **You pay only for what you enable.** Each capability pulls in only the code and dependencies it needs.
+- **No keys or elliptic-curve code by default.** Key handling and its cryptographic dependencies are opted into by name; the base needs only Keccak.
+- **A feature exists only where it gates a dependency or a risky capability.** Everything else is always compiled, and the linker drops what is not used.
 - **`no_std` and size are priorities.** See below.
 - **No runtime baggage.** No network, filesystem, database, UI, async runtime, or global state. The host supplies entropy, storage, transport, and display.
 - **Established cryptography only.** sigroot composes reviewed implementations; it does not implement its own primitives.
@@ -23,7 +23,7 @@ Today nothing can be trusted by default: not dependencies, not toolchains, not b
 
 ## `no_std` and size
 
-Every crate is unconditionally `#![no_std]`. All functionality works without an allocator, except Unicode passphrases (`nfkd`), which link `alloc`. In `sigroot-eth`, `alloc` and `std` only add conveniences on top (`OsEntropy` and owned encodings).
+Every crate is unconditionally `#![no_std]`. All functionality works without an allocator, except Unicode passphrases (`nfkd`), which link `alloc`. In `sigroot-eth`, `std` only adds `OsEntropy`.
 
 - Fixed-size types for keys, signatures, and addresses.
 - Decoding borrows from the input; encoding writes into a caller-provided buffer; hashing is streamed.
@@ -31,7 +31,7 @@ Every crate is unconditionally `#![no_std]`. All functionality works without an 
 - Errors implement `core::error::Error`.
 - Dependencies are used with `default-features = false`.
 
-CI builds every non-`std` feature for a bare-metal target and links a check binary that uses every allocator-free feature without a global allocator. It reports that binary's size with `llvm-size`; the size is not a finished firmware image and is not checked against a limit.
+CI checks every combination of non-`std` features for a bare-metal target and links a check binary that uses every allocator-free feature without a global allocator. It reports that binary's size with `llvm-size`; the size is not a finished firmware image and is not checked against a limit.
 
 ## Memory hygiene
 
@@ -47,7 +47,7 @@ Not covered: stack temporaries inside dependencies (for example the padded HMAC 
 | `sigroot-hd` | BIP-39 mnemonics and BIP-32 secp256k1 derivation. |
 | `sigroot-eth` | Ethereum: addresses, keys, signing payloads, transactions, interpretation, policy. |
 
-Cargo unifies features across the dependency graph, so they reduce what gets compiled but are not a security boundary. Check the effective feature set with `cargo tree -e features`.
+Cargo unifies features across the dependency graph, so they reduce what gets compiled but are not a security boundary. Every feature combination is checked in CI. Check the effective feature set with `cargo tree -e features`.
 
 ## Ethereum
 
@@ -56,40 +56,25 @@ Cargo unifies features across the dependency graph, so they reduce what gets com
 Each layer depends only on the layers below it.
 
 ```text
-L5  policy
-L4  erc20
-L3  eip191   tx-legacy   tx-eip2930   tx-eip1559
-L2  keys  ──  hd  ──  mnemonic
-L1  pubkey   verify
-L0  address
-    (always)  ChainId, U256, Signature, errors
+L3  mnemonic ── nfkd
+L2  keys ── unchecked-prehash
+L1  verify
+L0  (always)  addresses, payloads, transactions, ERC-20 interpretation, policy
 ```
 
 ### Features of `sigroot-eth`
 
-| Feature | Provides | Implies |
-| --- | --- | --- |
-| *(none)* | `ChainId`, `U256`, `Signature` with low-`s` enforcement, errors. | |
-| `address` | `Address`, EIP-55 encode, parse, validate. | |
-| `pubkey` | secp256k1 public keys, address derivation. | `address` |
-| `verify` | Public key recovery and signature verification. | `pubkey` |
-| `keys` | In-memory `SigningKey` implementing `Signer`. | `pubkey` |
-| `hd` | Derivation according to a wallet profile. | `keys` |
-| `mnemonic` | BIP-39 generation and import. | `hd` |
-| `nfkd` | Unicode passphrases, NFKD normalized in a zeroized stack buffer. | `mnemonic`, `alloc` |
-| `eip191` | `personal_sign` payloads. | |
-| `tx-legacy` | Legacy transactions, EIP-155 only. | `address` |
-| `tx-eip2930` | Type 1 transactions. | `address` |
-| `tx-eip1559` | Type 2 transactions. | `address` |
-| `erc20` | Interpretation of `transfer`, `transferFrom`, `approve`. | `address` |
-| `policy` | Chain ID, recipient, value, fee, and contract-call rules checked before signing. | `erc20` |
-| `unchecked-prehash` | Payload over a raw 32-byte digest. Bypasses interpretation and policy. | `keys` |
-| `alloc` | Owned convenience types. | |
-| `std` | `OsEntropy` backed by the operating system. | `alloc` |
+| Feature | Provides | Implies | Dependencies |
+| --- | --- | --- | --- |
+| *(none)* | `Address`, `ChainId`, `U256`, `Signature` with low-`s` enforcement, `Payload`, `Signer`, `PersonalMessage`, `LegacyTx`, `Eip2930Tx`, `Eip1559Tx`, `AccessList`, `Erc20Call`, `Policy`, errors. | | `sha3` |
+| `verify` | `PublicKey`, address derivation, public key recovery, and signature verification. | | `k256` |
+| `keys` | In-memory `SigningKey` implementing `Signer`. | `verify` | `hmac`, `sha2`, `zeroize` |
+| `mnemonic` | BIP-39 generation and import, BIP-32 derivation according to a wallet profile. | `keys` | `sigroot-hd` |
+| `nfkd` | Unicode passphrases, NFKD normalized in a zeroized stack buffer. | `mnemonic` | `unicode-normalization` |
+| `unchecked-prehash` | Payload over a raw 32-byte digest. Bypasses interpretation and policy. | `keys` | |
+| `std` | `OsEntropy` backed by the operating system. | | `getrandom` |
 
-Each `tx-*` feature encodes, decodes, hashes, and assembles signed transactions. Decoding accepts only canonical RLP up to 128 KiB.
-
-`Signer` and `Payload` are available once any payload feature (`eip191`, `tx-*`, `unchecked-prehash`) is enabled.
+Transaction types encode, decode, hash, and assemble signed transactions. Legacy transactions are EIP-155 only. Decoding accepts only canonical RLP up to 128 KiB. ERC-20 interpretation covers `transfer`, `transferFrom`, and `approve`. A policy checks chain ID, recipient, value, fee, and contract-call rules before signing.
 
 ### Signing
 
@@ -108,17 +93,14 @@ Each `tx-*` feature encodes, decodes, hashes, and assembles signed transactions.
 ### Composition by role
 
 ```toml
-# Watch-only
-sigroot-eth = { version = "0.1", default-features = false, features = ["address"] }
+# Watch-only, or integration with an external signer
+sigroot-eth = { version = "0.1", default-features = false }
 
 # Online coordinator
-sigroot-eth = { version = "0.1", default-features = false, features = ["tx-eip1559", "verify"] }
+sigroot-eth = { version = "0.1", default-features = false, features = ["verify"] }
 
 # Offline signer
-sigroot-eth = { version = "0.1", default-features = false, features = ["mnemonic", "tx-eip1559", "erc20", "policy"] }
-
-# External signer integration
-sigroot-eth = { version = "0.1", default-features = false, features = ["tx-eip1559", "policy"] }
+sigroot-eth = { version = "0.1", default-features = false, features = ["mnemonic"] }
 ```
 
 ### Offline signing example
@@ -126,8 +108,7 @@ sigroot-eth = { version = "0.1", default-features = false, features = ["tx-eip15
 `examples/offline_signer.rs` walks through one public-data API demo: build an EIP-1559 transfer, check an explicit policy, sign, verify, and round-trip the encoding. It uses a well-known BIP-39 test mnemonic and is not a wallet.
 
 ```sh
-cargo run -p sigroot-eth --example offline_signer \
-  --features mnemonic,tx-eip1559,policy,verify
+cargo run -p sigroot-eth --example offline_signer --features mnemonic
 ```
 
 ## Development
