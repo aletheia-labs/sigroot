@@ -480,9 +480,15 @@ fn hardhat_accounts() -> Result {
 		let key = hd::derive(&seed, index)?;
 		assert_eq!(key.to_secret().expose(), &array::<32>(secret)?);
 		assert_eq!(key.address().to_string(), checksummed);
+		let key = hd::derive_from_mnemonic(&mnemonic, "", index)?;
+		assert_eq!(key.to_secret().expose(), &array::<32>(secret)?);
+		assert_eq!(key.address().to_string(), checksummed);
 	}
 	assert_eq!(hd::derive(&seed, 0x8000_0000).err(), Some(Error::Unsupported));
-	assert_eq!(hd::derive_from_mnemonic(&mnemonic, "", 0).err(), Some(Error::Unsupported));
+
+	let medium = Mnemonic::parse(&format!("{} agent", ["abandon"; 17].join(" ")))?;
+	assert_eq!(medium.word_count(), WordCount::W18);
+	assert_eq!(hd::derive_from_mnemonic(&medium, "", 0).err(), Some(Error::Unsupported));
 
 	let long = Mnemonic::parse(&format!("{} art", ["abandon"; 23].join(" ")))?;
 	assert_eq!(long.word_count(), WordCount::W24);

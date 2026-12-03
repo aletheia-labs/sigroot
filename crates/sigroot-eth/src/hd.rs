@@ -23,7 +23,7 @@ pub fn derive(seed: &Seed, index: u32) -> Result<SigningKey, Error> {
 	SigningKey::from_secret(key.private_key())
 }
 
-/// Generates a 24-word mnemonic.
+/// Generates a 24-word mnemonic, the only length this profile generates.
 ///
 /// # Errors
 ///
@@ -32,7 +32,7 @@ pub fn generate_mnemonic(entropy: &mut impl Entropy) -> Result<Mnemonic, Error> 
 	Mnemonic::generate(WordCount::W24, entropy)
 }
 
-/// Derives the key at `m/44'/60'/0'/0/{index}` from a 24-word mnemonic.
+/// Derives the key at `m/44'/60'/0'/0/{index}` from a 12- or 24-word mnemonic.
 ///
 /// # Errors
 ///
@@ -43,7 +43,7 @@ pub fn derive_from_mnemonic(
 	passphrase: &str,
 	index: u32,
 ) -> Result<SigningKey, Error> {
-	if mnemonic.word_count() != WordCount::W24 {
+	if !matches!(mnemonic.word_count(), WordCount::W12 | WordCount::W24) {
 		return Err(Error::Unsupported);
 	}
 	derive(&mnemonic.to_seed(passphrase)?, index)
