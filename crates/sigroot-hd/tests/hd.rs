@@ -4,8 +4,7 @@ use core::error::Error as StdError;
 
 use sha2::{Digest, Sha256};
 use sigroot_hd::{
-	DerivationPath, Entropy, Error, ExtendedPrivateKey, HARDENED, MAX_PASSPHRASE_LEN, Mnemonic,
-	WordCount,
+	Entropy, Error, ExtendedPrivateKey, HARDENED, MAX_PASSPHRASE_LEN, Mnemonic, WordCount,
 };
 
 type Result = core::result::Result<(), Box<dyn StdError>>;
@@ -132,6 +131,19 @@ fn bip39_vectors() -> Result {
 	Ok(())
 }
 
+fn indices(path: &str) -> core::result::Result<Vec<u32>, Box<dyn StdError>> {
+	let mut parts = path.split('/');
+	if parts.next() != Some("m") {
+		return Err("path".into());
+	}
+	parts
+		.map(|part| match part.strip_suffix('\'') {
+			Some(index) => Ok(index.parse::<u32>()? | HARDENED),
+			None => Ok(part.parse()?),
+		})
+		.collect()
+}
+
 #[test]
 fn bip32_vectors() -> Result {
 	let end = BIP32_SPEC.find("===Test vector 5===").ok_or("vector 5")?;
@@ -145,8 +157,7 @@ fn bip32_vectors() -> Result {
 			path = chain.replace("<sub>H</sub>", "'");
 		} else if let Some(encoded) = line.strip_prefix("** ext prv: ") {
 			let (chain_code, key) = xprv(encoded)?;
-			let child = ExtendedPrivateKey::from_seed(&seed)?
-				.derive_path(&DerivationPath::parse(&path)?)?;
+			let child = ExtendedPrivateKey::from_seed(&seed)?.derive_path(&indices(&path)?)?;
 			assert_eq!(child.chain_code().expose().as_slice(), chain_code, "{path}");
 			assert_eq!(child.private_key().expose().as_slice(), key, "{path}");
 			count = count.checked_add(1).ok_or("overflow")?;
@@ -244,26 +255,6 @@ fn hash_states_zeroize_on_drop() {
 	// `Hmac` has no marker of its own; its state is two of these cores and this buffer.
 	zeroize_on_drop::<Core<sha2::Sha512>>();
 	zeroize_on_drop::<sha2::digest::block_api::Buffer<Core<sha2::Sha512>>>();
-}
-
-#[test]
-fn path_parsing() -> Result {
-	assert_eq!(
-		DerivationPath::parse("m/44'/60'/0'/0/7")?.as_slice(),
-		[44 | HARDENED, 60 | HARDENED, HARDENED, 0, 7]
-	);
-	assert!(DerivationPath::parse("m")?.as_slice().is_empty());
-	assert_eq!(DerivationPath::parse(&format!("m{}", "/0".repeat(16)))?.as_slice().len(), 16);
-	assert_eq!(
-		DerivationPath::parse(&format!("m{}", "/0".repeat(17))).err(),
-		Some(Error::LimitExceeded)
-	);
-	for invalid in
-		["", "M/0", "m/", "m//0", "m/01", "m/0h", "m/-1", "m/+1", "m/2147483648", "44'/0"]
-	{
-		assert_eq!(DerivationPath::parse(invalid).err(), Some(Error::InvalidEncoding), "{invalid}");
-	}
-	Ok(())
 }
 
 #[test]

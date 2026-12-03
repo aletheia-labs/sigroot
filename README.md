@@ -84,7 +84,7 @@ Transaction types encode, decode, hash, and assemble signed transactions. Legacy
 
 | Parameter | Value |
 | --- | --- |
-| Mnemonic | BIP-39, English, 24 words, optional passphrase (ASCII only without `nfkd`) |
+| Mnemonic | BIP-39, English; imports 12 or 24 words, generates 24 words; optional passphrase (ASCII only without `nfkd`) |
 | Derivation | BIP-32, secp256k1 |
 | Path | `m/44'/60'/0'/0/{index}` |
 | Address | Keccak-256 of the uncompressed public key, last 20 bytes, EIP-55 |

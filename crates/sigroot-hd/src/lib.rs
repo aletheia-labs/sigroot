@@ -8,7 +8,7 @@ mod bip32;
 mod bip39;
 
 #[cfg(feature = "bip32")]
-pub use bip32::{DerivationPath, ExtendedPrivateKey, HARDENED, MAX_DEPTH};
+pub use bip32::{ExtendedPrivateKey, HARDENED};
 #[cfg(feature = "bip39")]
 pub use bip39::{MAX_PASSPHRASE_LEN, Mnemonic, WordCount};
 pub use sigroot_core::{Entropy, Error, Secret};
