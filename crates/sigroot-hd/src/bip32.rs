@@ -12,71 +12,6 @@ use crate::{Error, Secret};
 /// Offset of hardened child indices.
 pub const HARDENED: u32 = 0x8000_0000;
 
-/// Maximum number of components in a [`DerivationPath`].
-pub const MAX_DEPTH: usize = 16;
-
-/// BIP-32 derivation path.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DerivationPath {
-	indices: [u32; MAX_DEPTH],
-	len: usize,
-}
-
-impl DerivationPath {
-	/// Builds a path from child indices; hardened indices include [`HARDENED`].
-	///
-	/// # Errors
-	///
-	/// Returns [`Error::LimitExceeded`] for more than [`MAX_DEPTH`] components.
-	pub fn new(indices: &[u32]) -> Result<Self, Error> {
-		let mut path = Self { indices: [0; MAX_DEPTH], len: indices.len() };
-		path.indices.get_mut(..indices.len()).ok_or(Error::LimitExceeded)?.copy_from_slice(indices);
-		Ok(path)
-	}
-
-	/// Parses a path such as `m/44'/60'/0'/0/0`.
-	///
-	/// Hardened components use `'`. Leading zeros and other notations are rejected.
-	///
-	/// # Errors
-	///
-	/// Returns [`Error::InvalidEncoding`] for malformed paths and [`Error::LimitExceeded`] for
-	/// more than [`MAX_DEPTH`] components.
-	pub fn parse(path: &str) -> Result<Self, Error> {
-		let mut parts = path.split('/');
-		if parts.next() != Some("m") {
-			return Err(Error::InvalidEncoding);
-		}
-		let mut indices = [0; MAX_DEPTH];
-		let mut len = 0usize;
-		for part in parts {
-			let (digits, hardened) = match part.strip_suffix('\'') {
-				Some(digits) => (digits, true),
-				None => (part, false),
-			};
-			let canonical = !digits.is_empty()
-				&& digits.bytes().all(|b| b.is_ascii_digit())
-				&& (digits == "0" || !digits.starts_with('0'));
-			if !canonical {
-				return Err(Error::InvalidEncoding);
-			}
-			let index: u32 = digits.parse().map_err(|_| Error::InvalidEncoding)?;
-			if index >= HARDENED {
-				return Err(Error::InvalidEncoding);
-			}
-			*indices.get_mut(len).ok_or(Error::LimitExceeded)? =
-				if hardened { index | HARDENED } else { index };
-			len = len.checked_add(1).ok_or(Error::LimitExceeded)?;
-		}
-		Ok(Self { indices, len })
-	}
-
-	/// Child indices of the path.
-	pub fn as_slice(&self) -> &[u32] {
-		self.indices.get(..self.len).unwrap_or(&[])
-	}
-}
-
 /// BIP-32 extended private key on secp256k1.
 pub struct ExtendedPrivateKey {
 	key: Secret<32>,
@@ -136,13 +71,14 @@ impl ExtendedPrivateKey {
 		Ok(Self { key, chain_code })
 	}
 
-	/// Derives the key at `path`, relative to this key.
+	/// Derives the key at `path`, a sequence of child indices relative to this key; indices at
+	/// or above [`HARDENED`] are hardened.
 	///
 	/// # Errors
 	///
 	/// Returns [`Error::InvalidDerivation`] if any step produces no valid key.
-	pub fn derive_path(&self, path: &DerivationPath) -> Result<Self, Error> {
-		let mut indices = path.as_slice().iter();
+	pub fn derive_path(&self, path: &[u32]) -> Result<Self, Error> {
+		let mut indices = path.iter();
 		let Some(&first) = indices.next() else {
 			return Ok(Self {
 				key: Secret::new(*self.key.expose()),

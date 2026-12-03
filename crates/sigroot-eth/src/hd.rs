@@ -1,6 +1,6 @@
 //! Wallet profile `eth-bip44-v1`: BIP-32 secp256k1 keys at `m/44'/60'/0'/0/{index}`.
 
-use sigroot_hd::{DerivationPath, ExtendedPrivateKey, HARDENED};
+use sigroot_hd::{ExtendedPrivateKey, HARDENED};
 pub use sigroot_hd::{Mnemonic, Seed, WordCount};
 
 use crate::{Entropy, Error, SigningKey};
@@ -18,7 +18,7 @@ pub fn derive(seed: &Seed, index: u32) -> Result<SigningKey, Error> {
 	if index >= HARDENED {
 		return Err(Error::Unsupported);
 	}
-	let path = DerivationPath::new(&[44 | HARDENED, 60 | HARDENED, HARDENED, 0, index])?;
+	let path = [44 | HARDENED, 60 | HARDENED, HARDENED, 0, index];
 	let key = ExtendedPrivateKey::from_seed(seed.expose())?.derive_path(&path)?;
 	SigningKey::from_secret(key.private_key())
 }
