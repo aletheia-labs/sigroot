@@ -239,6 +239,7 @@ dependencies = [
  "elliptic-curve",
  "primeorder",
  "sha2",
+ "signature",
  "wnaf",
 ]
 
@@ -407,6 +408,18 @@ checksum = "28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5"
 dependencies = [
  "digest",
  "rand_core",
+]
+
+[[package]]
+name = "sigroot-btc"
+version = "0.1.0"
+dependencies = [
+ "hmac",
+ "k256",
+ "sha2",
+ "sigroot-core",
+ "sigroot-hd",
+ "zeroize",
 ]
 
 [[package]]
