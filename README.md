@@ -16,7 +16,7 @@ Today nothing can be trusted by default: not dependencies, not toolchains, not b
 
 ## Principles
 
-- **No keys or elliptic-curve code by default.** Key handling and its cryptographic dependencies are opted into by name; the base needs only Keccak.
+- **No keys or elliptic-curve code by default.** Key handling and its cryptographic dependencies are opted into by name; the base of each chain crate needs only hash functions.
 - **A feature exists only where it gates a dependency or a risky capability.** Everything else is always compiled, and the linker drops what is not used.
 - **`no_std` and size are priorities.** See below.
 - **No runtime baggage.** No network, filesystem, database, UI, async runtime, or global state. The host supplies entropy, storage, transport, and display.
@@ -25,7 +25,7 @@ Today nothing can be trusted by default: not dependencies, not toolchains, not b
 
 ## `no_std` and size
 
-Every crate is unconditionally `#![no_std]`. All functionality works without an allocator, except Unicode passphrases (`nfkd`), which link `alloc`. In `sigroot-eth`, `std` only adds `OsEntropy`.
+Every crate is unconditionally `#![no_std]`. All functionality works without an allocator, except Unicode passphrases (`nfkd`), which link `alloc`. In the chain crates, `std` only adds `OsEntropy`.
 
 - Fixed-size types for keys, signatures, and addresses.
 - Decoding borrows from the input; encoding writes into a caller-provided buffer; hashing is streamed.
@@ -48,6 +48,22 @@ Not covered: stack temporaries inside dependencies (for example the padded HMAC 
 | `sigroot-core` | Error types, secret containers (redacted `Debug`, zeroize on drop, no `Serialize`), fallible `Entropy` trait. |
 | `sigroot-hd` | BIP-39 mnemonics and BIP-32 secp256k1 derivation. |
 | `sigroot-eth` | Ethereum: addresses, keys, signing payloads, transactions, interpretation, policy. |
+| `sigroot-btc` | Bitcoin: recipient addresses, transactions, policy, P2WPKH and Taproot signing. Planned; the crate is a skeleton today. |
+
+```text
+sigroot-eth        sigroot-btc
+     │    ╲        ╱    │
+     │   sigroot-hd     │        only with `mnemonic`
+     │        │         │
+     └── sigroot-core ──┘
+```
+
+How the library is split across chains:
+
+- **One crate per chain.** A chain's code and dependencies never enter another chain's build: `sigroot-eth` does not compile RIPEMD-160, and `sigroot-btc` does not compile Keccak.
+- **One signer trait per chain, nothing shared in `sigroot-core`.** An Ethereum signer takes one typed payload and returns one signature. A Bitcoin signer takes a whole transaction with its policy and returns the witnesses of every input. The only interface common to both would be "sign these 32 bytes", which is what typed payloads exist to avoid.
+- **Each chain crate wraps secp256k1 keys itself.** This duplicates 40 to 60 lines, which today costs less than designing and maintaining a shared key API. It does not isolate `k256` features: an application that uses both chains gets their union either way.
+- **Wallet profiles are named `<chain>-<scheme>-v<n>`.** A change after which the same words yield different keys requires a new identifier.
 
 Cargo unifies features across the dependency graph, so they reduce what gets compiled but are not a security boundary. Every feature combination is checked in CI. Check the effective feature set with `cargo tree -e features`.
 
@@ -112,6 +128,45 @@ sigroot-eth = { version = "0.1", default-features = false, features = ["mnemonic
 ```sh
 cargo run -p sigroot-eth --example offline_signer --features mnemonic
 ```
+
+## Bitcoin
+
+> **Planned.** `sigroot-btc` declares its features but contains no functionality yet. This section describes the intended design; nothing here is implemented or tested.
+
+Mainnet only. The application builds the transaction: coin selection, fee estimation, and fetching UTXOs are on its side.
+
+### Features of `sigroot-btc`
+
+| Feature | Provides | Implies | Dependencies |
+| --- | --- | --- | --- |
+| *(none)* | Recipient addresses, transaction, both signing hashes, policy. | | `sha2`, `ripemd` |
+| `p2wpkh` | Key and ECDSA signing. | | `k256`, `hmac`, `zeroize` |
+| `taproot` | Key, key tweak, Schnorr signing, own P2TR address. | | `k256`, `zeroize` |
+| `mnemonic` | `hd` module with the profiles of the enabled features. | | `sigroot-hd` |
+| `nfkd` | Unicode passphrases. | `mnemonic` | `unicode-normalization` |
+| `std` | `OsEntropy` backed by the operating system. | | `getrandom` |
+
+Both signing hashes are in the base because they need only SHA-256; a feature gates only curve code. `ripemd` is not a dependency yet; it arrives with recipient addresses.
+
+### Wallet profiles `btc-bip84-v1` and `btc-bip86-v1`
+
+Two independent profiles. All inputs of one transaction come from the same profile, and change returns to an address of that profile.
+
+| Parameter | `btc-bip84-v1` | `btc-bip86-v1` |
+| --- | --- | --- |
+| Feature | `p2wpkh` | `taproot` |
+| Own addresses | P2WPKH (`bc1q…`) | P2TR, key path only (`bc1p…`) |
+| Path | `m/84'/0'/{account}'/{change}/{index}` | `m/86'/0'/{account}'/{change}/{index}` |
+| Signature | ECDSA, low `s`, `SIGHASH_ALL` | Schnorr BIP-340 without auxiliary randomness, `SIGHASH_DEFAULT` |
+| Signing hash | BIP-143 | BIP-341 |
+| Mnemonic | BIP-39, English; imports 12 or 24 words, generates 24 words | same |
+| Network | Mainnet | Mainnet |
+
+Recipients for both profiles: P2PKH, P2SH, P2WPKH, P2WSH, and P2TR, as Base58, bech32, and bech32m addresses. An output target is one of these five script types, never raw script bytes.
+
+Signing takes the whole transaction and its policy in one call and returns the witnesses of every input, or an error. The policy covers an optional recipient list, the maximum amount sent out, the maximum absolute fee, and limits on the number of inputs and outputs. An output counts as change only if the signer derives its script itself.
+
+The fee limit is weaker in `btc-bip84-v1`. The fee is the sum of the input amounts minus the outputs, and the host supplies the input amounts. A BIP-341 hash commits to the amounts of all inputs, so a false amount invalidates every signature. A BIP-143 hash commits only to the amount of the input being signed, so in `btc-bip84-v1` the fee limit holds only if the input amounts are true or the host cannot obtain a second signature over the same transaction. Use `btc-bip86-v1` when the host is not trusted.
 
 ## Development
 
