@@ -483,6 +483,7 @@ const ANY: Policy<'_> = Policy {
 	max_fee: MAX_MONEY,
 	max_inputs: usize::MAX,
 	max_outputs: usize::MAX,
+	max_change_index: u32::MAX,
 };
 
 /// Stands in for the change branch of an account.
@@ -512,6 +513,7 @@ fn policy_rules() -> Result {
 		max_fee: 50,
 		max_inputs: 2,
 		max_outputs: 3,
+		max_change_index: 7,
 	};
 	assert_eq!(check(exact, &coins, &outputs)?, None);
 	assert_eq!(check(ANY, &coins, &outputs)?, None);
@@ -519,6 +521,7 @@ fn policy_rules() -> Result {
 	for (policy, violation) in [
 		(Policy { max_inputs: 1, ..exact }, Violation::Inputs),
 		(Policy { max_outputs: 2, ..exact }, Violation::Outputs),
+		(Policy { max_change_index: 6, ..exact }, Violation::ChangeIndex),
 		(Policy { max_fee: 49, ..exact }, Violation::Fee),
 		(Policy { max_amount: 499, ..exact }, Violation::Amount),
 		(Policy { recipients: Some(&[alice]), ..exact }, Violation::Recipient),
