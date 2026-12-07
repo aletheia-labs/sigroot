@@ -31,6 +31,9 @@ pub struct Output {
 	pub address: Address,
 	/// Amount in satoshi.
 	pub amount: u64,
+	/// Index of `address` on the change branch if the output is change, or `None` for a payment.
+	/// A signer refuses the transaction if its account has another address at this index.
+	pub change: Option<u32>,
 }
 
 /// Unsigned transaction with checked amounts.

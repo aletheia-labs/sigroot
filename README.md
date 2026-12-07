@@ -48,7 +48,7 @@ Not covered: stack temporaries inside dependencies (for example the padded HMAC 
 | `sigroot-core` | Error types, secret containers (redacted `Debug`, zeroize on drop, no `Serialize`), fallible `Entropy` trait. |
 | `sigroot-hd` | BIP-39 mnemonics and BIP-32 secp256k1 derivation. |
 | `sigroot-eth` | Ethereum: addresses, keys, signing payloads, transactions, interpretation, policy. |
-| `sigroot-btc` | Bitcoin: recipient addresses, transactions, policy, P2WPKH and Taproot signing. Policy and Taproot are not implemented yet. |
+| `sigroot-btc` | Bitcoin: recipient addresses, transactions, policy, P2WPKH and Taproot signing. Taproot signing is not implemented yet. |
 
 ```text
 sigroot-eth        sigroot-btc
@@ -131,7 +131,7 @@ cargo run -p sigroot-eth --example offline_signer --features mnemonic
 
 ## Bitcoin
 
-> **Partly planned.** Recipient addresses, transactions, and signing with `btc-bip84-v1` are implemented. **The policy has no rules yet, so the signer accepts any transaction.** `btc-bip86-v1` and the BIP-341 signing hash do not exist yet, and `taproot` adds no functionality.
+> **Partly planned.** Recipient addresses, transactions, policy, and signing with `btc-bip84-v1` are implemented. `btc-bip86-v1` and the BIP-341 signing hash do not exist yet, and `taproot` adds no functionality.
 
 Mainnet only. The application builds the transaction: coin selection, fee estimation, and fetching UTXOs are on its side.
 
@@ -176,7 +176,9 @@ Two independent profiles. All inputs of one transaction come from the same profi
 
 Recipients for both profiles: P2PKH, P2SH, P2WPKH, P2WSH, and P2TR, as Base58, bech32, and bech32m addresses. An output target is one of these five script types, never raw script bytes.
 
-`Signer` takes the whole transaction and its policy in one call and produces the witnesses of every input, or an error and no witness. There is no way to sign a single input. `hd::Bip84Account` is the in-memory signer of `btc-bip84-v1`; it derives the key of each input itself and never exposes private keys. The planned policy covers an optional recipient list, the maximum amount sent out, the maximum absolute fee, and limits on the number of inputs and outputs. An output counts as change only if the signer derives its script itself.
+`Signer` takes the whole transaction and its policy in one call and produces the witnesses of every input, or an error and no witness. There is no way to sign a single input. `hd::Bip84Account` is the in-memory signer of `btc-bip84-v1`; it derives the key of each input itself and never exposes private keys.
+
+`Policy` holds an optional recipient list, the maximum sum sent out, the maximum absolute fee, and the maximum number of inputs and outputs. It also refuses a transaction that spends the same coin twice. An output counts as change only if it declares an index on the change branch and the signer derives the same address there; a false declaration is refused, and an own address without a declaration counts as a payment.
 
 The fee limit is weaker in `btc-bip84-v1`. The fee is the sum of the input amounts minus the outputs, and the host supplies the input amounts. A BIP-341 hash commits to the amounts of all inputs, so a false amount invalidates every signature. A BIP-143 hash commits only to the amount of the input being signed, so in `btc-bip84-v1` the fee limit holds only if the input amounts are true or the host cannot obtain a second signature over the same transaction. Use `btc-bip86-v1` when the host is not trusted.
 

@@ -11,13 +11,15 @@ mod encode;
 mod hash;
 #[cfg(feature = "mnemonic")]
 pub mod hd;
+mod policy;
 mod signature;
 mod signer;
 mod transaction;
 
 pub use address::{Address, MAX_SCRIPT_LEN};
+pub use policy::{Policy, Violation};
 pub use signature::EcdsaSignature;
-pub use signer::{Policy, Signer};
+pub use signer::{SignError, Signer};
 #[cfg(feature = "std")]
 pub use sigroot_core::OsEntropy;
 pub use sigroot_core::{Entropy, Error, Secret};
