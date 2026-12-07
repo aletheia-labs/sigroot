@@ -133,7 +133,7 @@ fn bitcoin() -> Result<usize, sigroot_btc::Error> {
 		let mut witnesses = [Witness::Empty; 2];
 		account.sign(&tx, &policy, &mut witnesses).map_err(|error| match error {
 			SignError::Failed(error) => error,
-			SignError::Policy(_) => Error::Unsupported,
+			_ => Error::Unsupported,
 		})?;
 		black_box(tx.txid()?);
 		tx.encode_signed(&witnesses, buf)

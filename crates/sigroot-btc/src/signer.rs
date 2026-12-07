@@ -3,6 +3,7 @@ use core::fmt;
 use crate::{Error, Policy, Transaction, Violation, Witness};
 
 /// Reason a transaction was not signed.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignError {
 	/// The policy rejected the transaction.

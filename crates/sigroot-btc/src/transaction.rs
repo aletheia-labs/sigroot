@@ -356,7 +356,7 @@ mod tests {
 	use alloc::vec::Vec;
 
 	use super::{Bip341, Input, Output, Transaction};
-	use crate::vectors::{hex, input, key_path_spending, values};
+	use crate::vectors::{bytes, hex, input, key_path_spending, values};
 	use crate::{Address, Error};
 
 	fn array<const N: usize>(bytes: &[u8]) -> Result<[u8; N], Error> {
@@ -368,9 +368,10 @@ mod tests {
 	#[test]
 	fn bip341_vector() -> Result<(), Error> {
 		let text = key_path_spending();
-		let raw = hex(values(text, "rawUnsignedTx").first().unwrap_or(&""));
+		let raw = bytes(text, "rawUnsignedTx")?;
 		let amounts = values(text, "amountSats");
-		let scripts: Vec<_> = values(text, "scriptPubKey").into_iter().take(9).map(hex).collect();
+		let scripts = values(text, "scriptPubKey").into_iter().take(9).map(hex);
+		let scripts = scripts.collect::<Result<Vec<_>, Error>>()?;
 		assert_eq!((raw.get(4), amounts.len(), scripts.len()), (Some(&9), 9, 9));
 
 		let inputs = raw
@@ -409,18 +410,16 @@ mod tests {
 				_ => Err(Error::Unsupported),
 			}
 		})?;
-		let expected = |name| hex(values(text, name).first().unwrap_or(&""));
-		assert_eq!(hashes.outpoints.as_slice(), expected("hashPrevouts"));
-		assert_eq!(hashes.amounts.as_slice(), expected("hashAmounts"));
-		assert_eq!(hashes.scripts.as_slice(), expected("hashScriptPubkeys"));
-		assert_eq!(hashes.sequences.as_slice(), expected("hashSequences"));
+		assert_eq!(hashes.outpoints.as_slice(), bytes(text, "hashPrevouts")?);
+		assert_eq!(hashes.amounts.as_slice(), bytes(text, "hashAmounts")?);
+		assert_eq!(hashes.scripts.as_slice(), bytes(text, "hashScriptPubkeys")?);
+		assert_eq!(hashes.sequences.as_slice(), bytes(text, "hashSequences")?);
 
 		// The only input signed with `SIGHASH_DEFAULT`.
-		hashes.outputs = array(&expected("hashOutputs"))?;
+		hashes.outputs = array(&bytes(text, "hashOutputs")?)?;
 		let vector = input(4);
 		assert_eq!(values(vector, "hashType").first(), Some(&"0"));
-		let hash = values(vector, "sigHash").first().copied().map(hex);
-		assert_eq!(Some(hashes.key_path(4)?.to_vec()), hash);
+		assert_eq!(hashes.key_path(4)?.as_slice(), bytes(vector, "sigHash")?);
 		Ok(())
 	}
 }

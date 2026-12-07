@@ -29,14 +29,15 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
 	}
 
 	// What an online host would supply: two coins of the account, a payment, and change.
-	let coin = Input {
-		txid: [0x11; 32],
-		vout: 0,
-		amount: 60_000,
-		sequence: 0xffff_fffd,
-		change: false,
-		index: 0,
-	};
+	let mut txid = [
+		0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
+		0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d,
+		0x1e, 0x1f,
+	];
+	// Written above as wallets and block explorers display it; `Input` takes the reverse.
+	txid.reverse();
+	let coin =
+		Input { txid, vout: 0, amount: 60_000, sequence: 0xffff_fffd, change: false, index: 0 };
 	let inputs = [coin, Input { vout: 1, amount: 50_000, index: 1, ..coin }];
 	let outputs = [
 		Output { address: Address::parse(RECIPIENT)?, amount: 80_000, change: None },
@@ -67,7 +68,7 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
 		.into());
 	}
 
-	// Wallets and block explorers display the identifier in reverse byte order.
+	// Back to the displayed byte order.
 	let mut txid = tx.txid()?;
 	txid.reverse();
 
