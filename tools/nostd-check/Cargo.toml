@@ -9,5 +9,6 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+sigroot-btc = { workspace = true, features = ["p2wpkh", "taproot"] }
 sigroot-core.workspace = true
 sigroot-eth = { workspace = true, features = ["mnemonic", "unchecked-prehash"] }

@@ -474,6 +474,7 @@ dependencies = [
 name = "sigroot-nostd-check"
 version = "0.1.0"
 dependencies = [
+ "sigroot-btc",
  "sigroot-core",
  "sigroot-eth",
 ]
