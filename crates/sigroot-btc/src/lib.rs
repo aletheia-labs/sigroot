@@ -5,13 +5,19 @@
 mod address;
 mod base58;
 mod bech32;
+#[cfg(feature = "p2wpkh")]
+mod bip84;
 mod encode;
 mod hash;
+#[cfg(feature = "mnemonic")]
+pub mod hd;
 mod signature;
+mod signer;
 mod transaction;
 
 pub use address::{Address, MAX_SCRIPT_LEN};
 pub use signature::EcdsaSignature;
+pub use signer::{Policy, Signer};
 #[cfg(feature = "std")]
 pub use sigroot_core::OsEntropy;
 pub use sigroot_core::{Entropy, Error, Secret};

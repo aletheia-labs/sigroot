@@ -45,8 +45,11 @@ pub struct Transaction<'a> {
 
 /// Proof that the owner of an input authorized the transaction.
 #[non_exhaustive]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Witness {
+	/// No authorization; a transaction with such a witness cannot be encoded.
+	#[default]
+	Empty,
 	/// Spends a P2WPKH coin.
 	P2wpkh {
 		/// Signature with `SIGHASH_ALL`.
@@ -121,7 +124,7 @@ impl<'a> Transaction<'a> {
 	///
 	/// # Errors
 	///
-	/// Returns [`Error::InvalidLength`] unless there is one witness per input.
+	/// Returns [`Error::InvalidLength`] unless there is one non-empty witness per input.
 	pub fn signed_len(&self, witnesses: &[Witness]) -> Result<usize, Error> {
 		let mut counter = Counter::default();
 		self.write_signed(&mut counter, witnesses)?;
@@ -133,7 +136,7 @@ impl<'a> Transaction<'a> {
 	///
 	/// # Errors
 	///
-	/// Returns [`Error::InvalidLength`] unless there is one witness per input, and
+	/// Returns [`Error::InvalidLength`] unless there is one non-empty witness per input, and
 	/// [`Error::BufferTooSmall`] if `buf` is too short.
 	pub fn encode_signed(&self, witnesses: &[Witness], buf: &mut [u8]) -> Result<usize, Error> {
 		let mut sink = SliceSink::new(buf);
@@ -190,6 +193,7 @@ impl Input {
 impl Witness {
 	fn write(&self, s: &mut dyn Sink) -> Result<(), Error> {
 		match self {
+			Self::Empty => Err(Error::InvalidLength),
 			Self::P2wpkh { signature, public_key } => {
 				compact_size(s, 2)?;
 				prefixed(s, &|s| {

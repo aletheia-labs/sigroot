@@ -19,18 +19,19 @@ zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 secp256k1.workspace = true
+zeroize.workspace = true
 
 [features]
 # `hmac` is not imported: listing it turns on its `zeroize` feature, so the RFC 6979 state
 # inside `k256` is cleared on drop.
-p2wpkh = [
+p2wpkh = ["mnemonic", "dep:k256", "k256/arithmetic", "k256/ecdsa", "dep:hmac"]
+taproot = [
+	"mnemonic",
 	"dep:k256",
 	"k256/arithmetic",
-	"k256/ecdsa",
-	"dep:hmac",
+	"k256/schnorr",
 	"dep:zeroize",
 ]
-taproot = ["dep:k256", "k256/arithmetic", "k256/schnorr", "dep:zeroize"]
 mnemonic = ["dep:sigroot-hd", "sigroot-hd/bip32", "sigroot-hd/bip39"]
 nfkd = ["mnemonic", "sigroot-hd/nfkd"]
 std = ["sigroot-core/std"]
