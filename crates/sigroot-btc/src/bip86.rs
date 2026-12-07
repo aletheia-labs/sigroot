@@ -106,26 +106,27 @@ impl fmt::Debug for Bip86Account {
 #[cfg(test)]
 mod tests {
 	use super::{Error, PrehashSigner, SigningKey, tweak};
-	use crate::vectors::{hex, input, key_path_spending, values};
+	use crate::vectors::{bytes, hex, input, key_path_spending, values};
 
 	/// The only input of the BIP-341 vectors without a script tree.
 	#[test]
 	fn bip341_tweak_and_signature() -> Result<(), Error> {
 		let vector = input(0);
-		let first = |name| hex(values(vector, name).first().unwrap_or(&""));
 		assert_eq!(values(vector, "merkleRoot").first(), Some(&"null"));
-		let internal = first("internalPrivkey").try_into().map_err(|_| Error::InvalidLength)?;
+		let internal = bytes(vector, "internalPrivkey")?;
+		let internal = internal.try_into().map_err(|_| Error::InvalidLength)?;
 		let key = tweak(&internal)?;
 
-		let script = hex(values(key_path_spending(), "scriptPubKey").first().unwrap_or(&""));
+		let script = bytes(key_path_spending(), "scriptPubKey")?;
 		assert_eq!(script.get(2..), Some(key.verifying_key().to_bytes().as_slice()));
-		let expected =
-			SigningKey::from_slice(&first("tweakedPrivkey")).map_err(|_| Error::InvalidKey)?;
+		let expected = SigningKey::from_slice(&bytes(vector, "tweakedPrivkey")?)
+			.map_err(|_| Error::InvalidKey)?;
 		assert_eq!(key.to_bytes(), expected.to_bytes());
 
-		let (_, witness) = vector.split_once("\"witness\"").unwrap_or_default();
-		let witness = hex(witness.split('"').nth(1).unwrap_or_default());
-		let signature = key.sign_prehash(&first("sigHash")).map_err(|_| Error::InvalidSignature)?;
+		let (_, witness) = vector.split_once("\"witness\"").ok_or(Error::InvalidEncoding)?;
+		let witness = hex(witness.split('"').nth(1).ok_or(Error::InvalidEncoding)?)?;
+		let signature =
+			key.sign_prehash(&bytes(vector, "sigHash")?).map_err(|_| Error::InvalidSignature)?;
 		assert_eq!(witness.get(..64), Some(signature.to_bytes().as_slice()));
 		Ok(())
 	}

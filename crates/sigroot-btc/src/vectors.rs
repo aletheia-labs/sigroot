@@ -4,6 +4,8 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
+use crate::Error;
+
 const JSON: &str = include_str!("../tests/data/bip-0341-wallet-test-vectors.json");
 
 /// Text from `"keyPathSpending"` on.
@@ -33,8 +35,34 @@ pub(crate) fn values<'a>(text: &'a str, key: &str) -> Vec<&'a str> {
 		.collect()
 }
 
-pub(crate) fn hex(s: &str) -> Vec<u8> {
-	let digit = |c: &u8| char::from(*c).to_digit(16).and_then(|d| u8::try_from(d).ok());
-	let pairs = s.as_bytes().as_chunks::<2>().0.iter();
-	pairs.filter_map(|[high, low]| Some((digit(high)? << 4) | digit(low)?)).collect()
+/// Bytes of the first value of `key`.
+pub(crate) fn bytes(text: &str, key: &str) -> Result<Vec<u8>, Error> {
+	hex(values(text, key).first().ok_or(Error::InvalidEncoding)?)
+}
+
+pub(crate) fn hex(s: &str) -> Result<Vec<u8>, Error> {
+	let digit = |c: &u8| {
+		let digit = char::from(*c).to_digit(16).and_then(|d| u8::try_from(d).ok());
+		digit.ok_or(Error::InvalidEncoding)
+	};
+	let (pairs, rest) = s.as_bytes().as_chunks::<2>();
+	if !rest.is_empty() {
+		return Err(Error::InvalidLength);
+	}
+	pairs.iter().map(|[high, low]| Ok((digit(high)? << 4) | digit(low)?)).collect()
+}
+
+#[test]
+fn hex_rejects_invalid_digits() {
+	assert_eq!(hex("00fF"), Ok([0x00, 0xff].into()));
+	for s in ["0g", "g0", "+1", " 1", "00zz00"] {
+		assert_eq!(hex(s), Err(Error::InvalidEncoding), "{s}");
+	}
+}
+
+#[test]
+fn hex_rejects_odd_length() {
+	for s in ["0", "001"] {
+		assert_eq!(hex(s), Err(Error::InvalidLength), "{s}");
+	}
 }

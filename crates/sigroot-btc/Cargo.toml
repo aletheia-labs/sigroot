@@ -22,8 +22,9 @@ secp256k1.workspace = true
 zeroize.workspace = true
 
 [features]
-# `hmac` is not imported: listing it turns on its `zeroize` feature, so the RFC 6979 state
-# inside `k256` is cleared on drop.
+# `hmac` is not imported. Its `zeroize` feature clears the RFC 6979 state inside `k256` on drop.
+# Today `sigroot-hd`, enabled through `mnemonic`, already turns that feature on; the entry is a
+# safeguard that keeps it on if `p2wpkh` stops enabling `mnemonic` or `sigroot-hd` drops `hmac`.
 p2wpkh = ["mnemonic", "dep:k256", "k256/arithmetic", "k256/ecdsa", "dep:hmac"]
 taproot = [
 	"mnemonic",
