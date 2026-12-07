@@ -2,17 +2,21 @@
 
 use core::hint::black_box;
 
-use sigroot_core as _;
+const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
+	abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
+	abandon art";
 
-fn run() -> Result<usize, sigroot_eth::Error> {
+fn run() -> Result<(), sigroot_core::Error> {
+	black_box(ethereum()?);
+	black_box(bitcoin()?);
+	Ok(())
+}
+
+fn ethereum() -> Result<usize, sigroot_eth::Error> {
 	use sigroot_eth::{
 		AccessList, Address, Calls, ChainId, Eip1559Tx, Eip2930Tx, Erc20Call, Error, LegacyTx,
 		Payload, PersonalMessage, Policy, Signer, U256, UncheckedPrehash, hd,
 	};
-
-	const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
-		abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
-		abandon art";
 
 	let mnemonic = hd::Mnemonic::parse(black_box(PHRASE))?;
 	let key = hd::derive_from_mnemonic(&mnemonic, black_box(""), black_box(0))?;
@@ -86,6 +90,64 @@ fn run() -> Result<usize, sigroot_eth::Error> {
 	key.sign(Payload::UncheckedPrehash(&UncheckedPrehash(black_box([1; 32]))))?;
 
 	Ok(black_box(len))
+}
+
+fn bitcoin() -> Result<usize, sigroot_btc::Error> {
+	use sigroot_btc::{
+		Address, Error, Input, Output, Policy, SignError, Signer, Transaction, Witness, hd,
+	};
+
+	fn pay(
+		account: &impl Signer,
+		receiving: Address,
+		change: Address,
+		buf: &mut [u8],
+	) -> Result<usize, Error> {
+		let recipients = [
+			Address::parse(black_box("1FsSia9rv4NeEwvJ2GvXrX7LyxYspbN2mo"))?,
+			Address::parse(black_box("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"))?,
+			receiving,
+		];
+		let coin = Input {
+			txid: black_box([1; 32]),
+			vout: black_box(0),
+			amount: black_box(10_000),
+			sequence: black_box(u32::MAX),
+			change: black_box(false),
+			index: black_box(0),
+		};
+		let inputs = [coin, Input { vout: black_box(1), ..coin }];
+		let payment = |address| Output { address, amount: black_box(1_000), change: None };
+		let [first, second, third] = recipients.map(payment);
+		let change = Output { address: change, amount: black_box(16_000), change: Some(0) };
+		let outputs = [first, second, third, change];
+		let tx = Transaction::new(black_box(2), black_box(0), &inputs, &outputs)?;
+		let policy = Policy {
+			recipients: Some(&recipients),
+			max_amount: black_box(3_000),
+			max_fee: black_box(1_000),
+			max_inputs: black_box(2),
+			max_outputs: black_box(4),
+			max_change_index: black_box(0),
+		};
+		let mut witnesses = [Witness::Empty; 2];
+		account.sign(&tx, &policy, &mut witnesses).map_err(|error| match error {
+			SignError::Failed(error) => error,
+			SignError::Policy(_) => Error::Unsupported,
+		})?;
+		black_box(tx.txid()?);
+		tx.encode_signed(&witnesses, buf)
+	}
+
+	let seed = hd::Mnemonic::parse(black_box(PHRASE))?.to_seed(black_box(""))?;
+	let mut buf = [0; 600];
+	let account = hd::Bip84Account::from_seed(&seed, black_box(0))?;
+	let p2wpkh = pay(&account, account.address(false, 0)?, account.address(true, 0)?, &mut buf)?;
+	black_box(&buf);
+	let account = hd::Bip86Account::from_seed(&seed, black_box(0))?;
+	let taproot = pay(&account, account.address(false, 0)?, account.address(true, 0)?, &mut buf)?;
+	black_box(&buf);
+	Ok(black_box(p2wpkh.max(taproot)))
 }
 
 #[cfg(target_os = "none")]

@@ -180,6 +180,27 @@ Recipients for both profiles: P2PKH, P2SH, P2WPKH, P2WSH, and P2TR, as Base58, b
 
 The fee limit is weaker in `btc-bip84-v1`. The fee is the sum of the input amounts minus the outputs, and the host supplies the input amounts. A BIP-341 hash commits to the amounts of all inputs, so a false amount invalidates every signature. A BIP-143 hash commits only to the amount of the input being signed, so in `btc-bip84-v1` the fee limit holds only if the input amounts are true or the host cannot obtain a second signature over the same transaction. Use `btc-bip86-v1` when the host is not trusted.
 
+### Composition by role
+
+```toml
+# Watch-only, or integration with an external signer
+sigroot-btc = { version = "0.1", default-features = false }
+
+# Offline signer, Taproot
+sigroot-btc = { version = "0.1", default-features = false, features = ["taproot"] }
+
+# Offline signer, P2WPKH
+sigroot-btc = { version = "0.1", default-features = false, features = ["p2wpkh"] }
+```
+
+### Offline signing example
+
+`examples/btc_offline_signer.rs` walks through one public-data API demo: derive a `btc-bip86-v1` account, build a payment with change, sign it under an explicit policy, and encode it. It uses the mnemonic of the BIP-86 test vectors and coins that do not exist, and is not a wallet.
+
+```sh
+cargo run -p sigroot-btc --example btc_offline_signer --features taproot
+```
+
 ## Development
 
 ```sh

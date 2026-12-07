@@ -36,5 +36,9 @@ mnemonic = ["dep:sigroot-hd", "sigroot-hd/bip32", "sigroot-hd/bip39"]
 nfkd = ["mnemonic", "sigroot-hd/nfkd"]
 std = ["sigroot-core/std"]
 
+[[example]]
+name = "btc_offline_signer"
+required-features = ["taproot"]
+
 [lints]
 workspace = true

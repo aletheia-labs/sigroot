@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 sigroot-core = { path = "crates/sigroot-core", version = "0.1.0", default-features = false }
+sigroot-btc = { path = "crates/sigroot-btc", version = "0.1.0", default-features = false }
 sigroot-hd = { path = "crates/sigroot-hd", version = "0.1.0", default-features = false }
 sigroot-eth = { path = "crates/sigroot-eth", version = "0.1.0", default-features = false }
 getrandom = { version = "0.4.3", default-features = false }

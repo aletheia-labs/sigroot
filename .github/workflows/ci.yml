@@ -60,7 +60,9 @@ jobs:
       - run: cargo test --workspace --all-features --locked
       - run: cargo test -p sigroot-hd --features bip32,bip39 --locked
       - run: cargo test -p sigroot-eth --features mnemonic,unchecked-prehash --locked
+      - run: cargo test -p sigroot-btc --features p2wpkh,taproot --locked
       - run: cargo run -p sigroot-eth --example offline_signer --features mnemonic --locked
+      - run: cargo run -p sigroot-btc --example btc_offline_signer --features taproot --locked
       - run: cargo doc --workspace --all-features --no-deps --locked
 
   features:
