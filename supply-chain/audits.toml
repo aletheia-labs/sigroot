@@ -55,6 +55,12 @@ criteria = "safe-to-deploy"
 version = "0.6.0"
 notes = "RFC6979 deterministic k via HMAC_DRBG. No unsafe; depends on hmac/digest/crypto-bigint for crypto primitives."
 
+[[audits.ripemd]]
+who = "Cezary Olborski <cezary.olborski@gmail.com>"
+criteria = "safe-to-deploy"
+version = "0.2.0"
+notes = "RIPEMD-128/160/256/320 over the digest block API. forbid(unsafe_code); no build script, no I/O."
+
 [[audits.rlp]]
 who = "Cezary Olborski <cezary.olborski@gmail.com>"
 criteria = "safe-to-run"
