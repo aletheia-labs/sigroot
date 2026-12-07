@@ -426,6 +426,7 @@ dependencies = [
  "hmac",
  "k256",
  "ripemd",
+ "secp256k1",
  "sha2",
  "sigroot-core",
  "sigroot-hd",
