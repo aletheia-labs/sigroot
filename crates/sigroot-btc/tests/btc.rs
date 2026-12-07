@@ -4,8 +4,8 @@ use core::error::Error as StdError;
 
 use sha2::{Digest, Sha256};
 use sigroot_btc::{
-	Address, Bip143, EcdsaSignature, Error, Input, MAX_MONEY, MAX_SCRIPT_LEN, Output, Transaction,
-	Witness,
+	Address, Bip143, EcdsaSignature, Error, Input, MAX_MONEY, MAX_SCRIPT_LEN, Output, Policy,
+	SignError, Transaction, Violation, Witness,
 };
 
 type Result<T = ()> = core::result::Result<T, Box<dyn StdError>>;
@@ -283,7 +283,7 @@ fn outputs(reader: &mut Reader<'_>) -> Result<Vec<Output>> {
 	(0..reader.size()?)
 		.map(|_| {
 			let amount = u64::from_le_bytes(reader.array()?);
-			Ok(Output { address: address(reader.item()?)?, amount })
+			Ok(Output { address: address(reader.item()?)?, amount, change: None })
 		})
 		.collect()
 }
@@ -404,7 +404,82 @@ fn input(amount: u64) -> Input {
 }
 
 fn output(amount: u64) -> Output {
-	Output { address: Address::P2wpkh([1; 20]), amount }
+	Output { address: Address::P2wpkh([1; 20]), amount, change: None }
+}
+
+const ANY: Policy<'_> = Policy {
+	recipients: None,
+	max_amount: MAX_MONEY,
+	max_fee: MAX_MONEY,
+	max_inputs: usize::MAX,
+	max_outputs: usize::MAX,
+};
+
+/// Stands in for the change branch of an account.
+fn change_address(index: u32) -> core::result::Result<Address, Error> {
+	match u8::try_from(index) {
+		Ok(index) => Ok(Address::P2wpkh([index; 20])),
+		Err(_) => Err(Error::Unsupported),
+	}
+}
+
+#[test]
+fn policy_rules() -> Result {
+	let check = |policy: Policy<'_>, inputs: &[Input], outputs: &[Output]| -> Result<_> {
+		Ok(policy.check(&Transaction::new(2, 0, inputs, outputs)?, change_address).err())
+	};
+	let refused = |violation| Some(SignError::Policy(violation));
+	let coins = [input(600), Input { vout: 1, ..input(400) }];
+	let (alice, bob) = (Address::P2tr([0xa; 32]), Address::P2sh([0xb; 20]));
+	let pay = |address, amount| Output { address, amount, change: None };
+	let change =
+		|index, amount| Output { address: Address::P2wpkh([7; 20]), amount, change: Some(index) };
+	// Sends 500 out, returns 450, and pays 50 as fee.
+	let outputs = [pay(alice, 300), change(7, 450), pay(bob, 200)];
+	let exact = Policy {
+		recipients: Some(&[bob, alice]),
+		max_amount: 500,
+		max_fee: 50,
+		max_inputs: 2,
+		max_outputs: 3,
+	};
+	assert_eq!(check(exact, &coins, &outputs)?, None);
+	assert_eq!(check(ANY, &coins, &outputs)?, None);
+
+	for (policy, violation) in [
+		(Policy { max_inputs: 1, ..exact }, Violation::Inputs),
+		(Policy { max_outputs: 2, ..exact }, Violation::Outputs),
+		(Policy { max_fee: 49, ..exact }, Violation::Fee),
+		(Policy { max_amount: 499, ..exact }, Violation::Amount),
+		(Policy { recipients: Some(&[alice]), ..exact }, Violation::Recipient),
+		(Policy { recipients: Some(&[]), ..exact }, Violation::Recipient),
+	] {
+		assert_eq!(check(policy, &coins, &outputs)?, refused(violation));
+	}
+
+	// The same coin twice, next to each other and apart; the same index of another transaction
+	// is another coin.
+	let [first, second] = coins;
+	for coins in [vec![first, first], vec![first, second, Input { amount: 1, ..first }]] {
+		assert_eq!(check(ANY, &coins, &[pay(bob, 1)])?, refused(Violation::DuplicateInput));
+	}
+	assert_eq!(check(ANY, &[first, Input { txid: [8; 32], ..first }], &[pay(bob, 1)])?, None);
+
+	// Change declared at an index where the account has another address, also if the address
+	// is an allowed recipient or a script of another type with the same hash.
+	assert_eq!(check(ANY, &coins, &[change(6, 1)])?, refused(Violation::Change));
+	for address in [alice, Address::P2pkh([7; 20])] {
+		let outputs = [Output { address, ..change(7, 950) }];
+		assert_eq!(check(exact, &coins, &outputs)?, refused(Violation::Change));
+	}
+	assert_eq!(check(ANY, &coins, &[change(256, 1)])?, Some(SignError::Failed(Error::Unsupported)));
+
+	// An own address that is not declared as change is a payment.
+	let undeclared = [Output { change: None, ..change(7, 950) }];
+	assert_eq!(check(exact, &coins, &undeclared)?, refused(Violation::Recipient));
+	let anyone = Policy { recipients: None, ..exact };
+	assert_eq!(check(anyone, &coins, &undeclared)?, refused(Violation::Amount));
+	Ok(())
 }
 
 #[test]
@@ -542,7 +617,7 @@ fn empty_witness_is_not_encoded() -> Result {
 #[cfg(feature = "p2wpkh")]
 mod bip84 {
 	use sigroot_btc::hd::{self, Bip84Account, Mnemonic, WordCount};
-	use sigroot_btc::{Entropy, Policy, Signer};
+	use sigroot_btc::{Entropy, Signer};
 	use sigroot_hd::{ExtendedPrivateKey, HARDENED};
 
 	use super::*;
@@ -627,10 +702,13 @@ mod bip84 {
 		let inputs: Vec<_> = (0..40)
 			.map(|index| Input { vout: index, index, change: index % 3 == 0, ..input(1_000) })
 			.collect();
-		let outputs = [output(30_000), Output { address: account.address(true, 9)?, amount: 5 }];
+		let outputs = [
+			output(30_000),
+			Output { address: account.address(true, 9)?, amount: 5, change: Some(9) },
+		];
 		let tx = Transaction::new(2, 978_000, &inputs, &outputs)?;
 		let mut witnesses = vec![Witness::Empty; inputs.len()];
-		account.sign(&tx, &Policy, &mut witnesses)?;
+		account.sign(&tx, &ANY, &mut witnesses)?;
 
 		let hashes = Bip143::new(&tx)?;
 		let root = ExtendedPrivateKey::from_seed(seed.expose())?;
@@ -659,22 +737,82 @@ mod bip84 {
 	fn failure_leaves_no_witness() -> Result {
 		let account = account()?;
 		let outputs = [output(1)];
-		let good = [input(1), input(1)];
+		let good = [input(1), Input { vout: 1, ..input(1) }];
 		let tx = Transaction::new(2, 0, &good, &outputs)?;
 		let mut signed = [Witness::Empty; 2];
-		account.sign(&tx, &Policy, &mut signed)?;
+		account.sign(&tx, &ANY, &mut signed)?;
 		assert!(!signed.contains(&Witness::Empty));
 
-		let bad = [input(1), Input { index: HARDENED, ..input(1) }];
+		let bad = [input(1), Input { vout: 1, index: HARDENED, ..input(1) }];
 		let mut witnesses = signed;
 		let tx_bad = Transaction::new(2, 0, &bad, &outputs)?;
-		assert_eq!(account.sign(&tx_bad, &Policy, &mut witnesses), Err(Error::Unsupported));
+		assert_eq!(account.sign(&tx_bad, &ANY, &mut witnesses), Err(Error::Unsupported.into()));
+		assert_eq!(witnesses, [Witness::Empty; 2]);
+
+		let mut witnesses = signed;
+		let no_fee = Policy { max_fee: 0, ..ANY };
+		assert_eq!(account.sign(&tx, &no_fee, &mut witnesses), Err(Violation::Fee.into()));
 		assert_eq!(witnesses, [Witness::Empty; 2]);
 
 		let [first, second] = signed;
 		for mut witnesses in [vec![], vec![first], vec![first, second, first]] {
-			assert_eq!(account.sign(&tx, &Policy, &mut witnesses), Err(Error::InvalidLength));
+			assert_eq!(account.sign(&tx, &ANY, &mut witnesses), Err(Error::InvalidLength.into()));
 			assert!(witnesses.iter().all(|witness| *witness == Witness::Empty));
+		}
+		Ok(())
+	}
+
+	/// The signer derives change itself: only the address at the declared index of its own
+	/// change branch passes.
+	#[test]
+	fn change_is_derived() -> Result {
+		let account = account()?;
+		let other = Bip84Account::from_mnemonic(&Mnemonic::parse(PHRASE)?, "", 1)?;
+		let policy = Policy { max_amount: 0, ..ANY };
+		let sign = |address, change| -> Result<_> {
+			let (inputs, outputs) = ([input(10)], [Output { address, amount: 9, change }]);
+			let tx = Transaction::new(2, 0, &inputs, &outputs)?;
+			Ok(account.sign(&tx, &policy, &mut [Witness::Empty]).err())
+		};
+		assert_eq!(sign(account.address(true, 5)?, Some(5))?, None);
+		for address in
+			[account.address(true, 6)?, account.address(false, 5)?, other.address(true, 5)?]
+		{
+			assert_eq!(sign(address, Some(5))?, Some(Violation::Change.into()));
+		}
+		assert_eq!(sign(account.address(true, 5)?, None)?, Some(Violation::Amount.into()));
+		let hardened = sign(account.address(true, 5)?, Some(5 | HARDENED))?;
+		assert_eq!(hardened, Some(Error::Unsupported.into()));
+		Ok(())
+	}
+
+	/// Documented weakness of `btc-bip84-v1`: a host that lies about input amounts and obtains two
+	/// signatures gets a valid transaction with a fee above the limit.
+	#[test]
+	fn two_signatures_defeat_the_fee_limit() -> Result {
+		let account = account()?;
+		let policy = Policy { max_fee: 1_000, ..ANY };
+		let a = Input { index: 1, ..input(100_000) };
+		let b = Input { vout: 1, index: 2, ..input(100_000) };
+		let outputs = [output(100_000)];
+		let sign = |inputs: &[Input; 2]| -> Result<_> {
+			let mut witnesses = [Witness::Empty; 2];
+			let tx = Transaction::new(2, 0, inputs, &outputs)?;
+			Ok(account.sign(&tx, &policy, &mut witnesses).map(|()| witnesses))
+		};
+		let truth = [a, b];
+		assert_eq!(sign(&truth)?, Err(Violation::Fee.into()));
+
+		let [from_first, _] = sign(&[a, Input { amount: 1_000, ..b }])??;
+		let [_, from_second] = sign(&[Input { amount: 1_000, ..a }, b])??;
+		let tx = Transaction::new(2, 0, &truth, &outputs)?;
+		assert_eq!(tx.fee(), 100_000);
+		let hashes = Bip143::new(&tx)?;
+		for (position, witness) in [from_first, from_second].iter().enumerate() {
+			let Witness::P2wpkh { signature, public_key } = witness else {
+				return Err("witness".into());
+			};
+			verify(hashes.p2wpkh(position, &key_hash(public_key)?)?, signature, public_key)?;
 		}
 		Ok(())
 	}

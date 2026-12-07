@@ -4,7 +4,9 @@ use k256::ecdsa::SigningKey;
 use sigroot_hd::{ExtendedPrivateKey, HARDENED, Mnemonic, Seed, WordCount};
 
 use crate::hash::hash160;
-use crate::{Address, Bip143, EcdsaSignature, Error, Input, Policy, Signer, Transaction, Witness};
+use crate::{
+	Address, Bip143, EcdsaSignature, Error, Input, Policy, SignError, Signer, Transaction, Witness,
+};
 
 /// Account of wallet profile `btc-bip84-v1`: P2WPKH keys at
 /// `m/84'/0'/{account}'/{change}/{index}`.
@@ -96,13 +98,14 @@ impl Signer for Bip84Account {
 	fn sign(
 		&self,
 		tx: &Transaction<'_>,
-		_policy: &Policy,
+		policy: &Policy<'_>,
 		witnesses: &mut [Witness],
-	) -> Result<(), Error> {
+	) -> Result<(), SignError> {
 		witnesses.fill(Witness::Empty);
 		if witnesses.len() != tx.inputs().len() {
-			return Err(Error::InvalidLength);
+			return Err(Error::InvalidLength.into());
 		}
+		policy.check(tx, |index| self.address(true, index))?;
 		let hashes = Bip143::new(tx)?;
 		let result = tx.inputs().iter().zip(witnesses.iter_mut()).enumerate().try_for_each(
 			|(position, (input, witness))| {
