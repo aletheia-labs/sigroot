@@ -1,16 +1,17 @@
 use core::fmt;
 
 use k256::ecdsa::SigningKey;
-use sigroot_hd::{ExtendedPrivateKey, HARDENED, Mnemonic, Seed, WordCount};
+use sigroot_hd::{Mnemonic, Seed};
 
+use crate::account::{Account, prepare, sign_inputs};
 use crate::hash::hash160;
 use crate::{
-	Address, Bip143, EcdsaSignature, Error, Input, Policy, SignError, Signer, Transaction, Witness,
+	Address, Bip143, EcdsaSignature, Error, Policy, SignError, Signer, Transaction, Witness,
 };
 
 /// Account of wallet profile `btc-bip84-v1`: P2WPKH keys at
 /// `m/84'/0'/{account}'/{change}/{index}`.
-pub struct Bip84Account(ExtendedPrivateKey);
+pub struct Bip84Account(Account);
 
 impl Bip84Account {
 	/// Profile identifier.
@@ -23,11 +24,7 @@ impl Bip84Account {
 	/// Returns [`Error::Unsupported`] for a hardened `account`, and [`Error::InvalidDerivation`] if
 	/// the seed produces no valid key.
 	pub fn from_seed(seed: &Seed, account: u32) -> Result<Self, Error> {
-		if account >= HARDENED {
-			return Err(Error::Unsupported);
-		}
-		let path = [84 | HARDENED, HARDENED, account | HARDENED];
-		ExtendedPrivateKey::from_seed(seed.expose())?.derive_path(&path).map(Self)
+		Account::from_seed(seed, 84, account).map(Self)
 	}
 
 	/// Derives the account from a 12- or 24-word mnemonic.
@@ -41,10 +38,7 @@ impl Bip84Account {
 		passphrase: &str,
 		account: u32,
 	) -> Result<Self, Error> {
-		if !matches!(mnemonic.word_count(), WordCount::W12 | WordCount::W24) {
-			return Err(Error::Unsupported);
-		}
-		Self::from_seed(&mnemonic.to_seed(passphrase)?, account)
+		Account::from_mnemonic(mnemonic, passphrase, 84, account).map(Self)
 	}
 
 	/// Compressed SEC1 public key at `index` of the receiving or the change branch.
@@ -67,25 +61,8 @@ impl Bip84Account {
 	}
 
 	fn key(&self, change: bool, index: u32) -> Result<SigningKey, Error> {
-		if index >= HARDENED {
-			return Err(Error::Unsupported);
-		}
-		let key = self.0.derive_path(&[u32::from(change), index])?;
+		let key = self.0.derive(change, index)?;
 		SigningKey::from_slice(key.private_key().expose()).map_err(|_| Error::InvalidKey)
-	}
-
-	fn sign_input(
-		&self,
-		hashes: &Bip143<'_>,
-		position: usize,
-		input: &Input,
-	) -> Result<Witness, Error> {
-		let key = self.key(input.change, input.index)?;
-		let public_key = public_key(&key)?;
-		let hash = hashes.p2wpkh(position, &hash160(&public_key))?;
-		let (signature, _) = key.sign_prehash_recoverable(&hash);
-		let (r, s) = signature.split_bytes();
-		Ok(Witness::P2wpkh { signature: EcdsaSignature::new(r.into(), s.into())?, public_key })
 	}
 }
 
@@ -101,22 +78,16 @@ impl Signer for Bip84Account {
 		policy: &Policy<'_>,
 		witnesses: &mut [Witness],
 	) -> Result<(), SignError> {
-		witnesses.fill(Witness::Empty);
-		if witnesses.len() != tx.inputs().len() {
-			return Err(Error::InvalidLength.into());
-		}
-		policy.check(tx, |index| self.address(true, index))?;
+		prepare(tx, policy, witnesses, |index| self.address(true, index))?;
 		let hashes = Bip143::new(tx)?;
-		let result = tx.inputs().iter().zip(witnesses.iter_mut()).enumerate().try_for_each(
-			|(position, (input, witness))| {
-				*witness = self.sign_input(&hashes, position, input)?;
-				Ok(())
-			},
-		);
-		if result.is_err() {
-			witnesses.fill(Witness::Empty);
-		}
-		result
+		sign_inputs(tx, witnesses, |position, input| {
+			let key = self.key(input.change, input.index)?;
+			let public_key = public_key(&key)?;
+			let hash = hashes.p2wpkh(position, &hash160(&public_key))?;
+			let (signature, _) = key.sign_prehash_recoverable(&hash);
+			let (r, s) = signature.split_bytes();
+			Ok(Witness::P2wpkh { signature: EcdsaSignature::new(r.into(), s.into())?, public_key })
+		})
 	}
 }
 

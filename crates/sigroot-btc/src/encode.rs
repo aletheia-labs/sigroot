@@ -47,13 +47,33 @@ impl Sink for Sha256 {
 	}
 }
 
-/// Double SHA-256 of what `write` produces.
-pub(crate) fn hash(
+/// SHA-256 of what `write` produces.
+pub(crate) fn sha256(
 	write: impl FnOnce(&mut dyn Sink) -> Result<(), Error>,
 ) -> Result<[u8; 32], Error> {
 	let mut hasher = Sha256::new();
 	write(&mut hasher)?;
-	Ok(Sha256::digest(hasher.finalize()).into())
+	Ok(hasher.finalize().into())
+}
+
+/// Double SHA-256 of what `write` produces.
+pub(crate) fn hash(
+	write: impl FnOnce(&mut dyn Sink) -> Result<(), Error>,
+) -> Result<[u8; 32], Error> {
+	Ok(Sha256::digest(sha256(write)?).into())
+}
+
+/// BIP-340 tagged hash of what `write` produces.
+pub(crate) fn tagged_hash(
+	tag: &[u8],
+	write: impl FnOnce(&mut dyn Sink) -> Result<(), Error>,
+) -> Result<[u8; 32], Error> {
+	let tag = Sha256::digest(tag);
+	sha256(|s| {
+		s.put(&tag)?;
+		s.put(&tag)?;
+		write(s)
+	})
 }
 
 /// Variable-length integer used for counts and lengths.
