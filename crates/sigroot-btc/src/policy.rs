@@ -16,6 +16,9 @@ pub struct Policy<'a> {
 	pub max_inputs: usize,
 	/// Maximum number of outputs, including change.
 	pub max_outputs: usize,
+	/// Highest index on the change branch that change may use. Set it slightly above the last used
+	/// index: a wallet that scans addresses in order does not find change far beyond it.
+	pub max_change_index: u32,
 }
 
 /// Reason a transaction was rejected.
@@ -30,6 +33,8 @@ pub enum Violation {
 	DuplicateInput,
 	/// Fee above the limit.
 	Fee,
+	/// Change at an index above the limit.
+	ChangeIndex,
 	/// Output declared as change that does not belong to the account.
 	Change,
 	/// Recipient not allowed.
@@ -45,6 +50,7 @@ impl fmt::Display for Violation {
 			Self::Outputs => "too many outputs",
 			Self::DuplicateInput => "duplicate input",
 			Self::Fee => "fee above limit",
+			Self::ChangeIndex => "change index above limit",
 			Self::Change => "change does not belong to the account",
 			Self::Recipient => "recipient not allowed",
 			Self::Amount => "amount above limit",
@@ -86,6 +92,9 @@ impl Policy<'_> {
 		let mut sent = 0_u64;
 		for output in tx.outputs() {
 			if let Some(index) = output.change {
+				if index > self.max_change_index {
+					return Err(Violation::ChangeIndex.into());
+				}
 				if change_address(index)? != output.address {
 					return Err(Violation::Change.into());
 				}
