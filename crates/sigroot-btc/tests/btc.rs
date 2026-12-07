@@ -4,21 +4,27 @@ use core::error::Error as StdError;
 
 use sha2::{Digest, Sha256};
 use sigroot_btc::{
-	Address, Bip143, EcdsaSignature, Error, Input, MAX_MONEY, MAX_SCRIPT_LEN, Output, Policy,
-	SignError, Transaction, Violation, Witness,
+	Address, Bip143, Bip341, EcdsaSignature, Error, Input, MAX_MONEY, MAX_SCRIPT_LEN, Output,
+	Policy, SignError, Transaction, Violation, Witness,
 };
 
 type Result<T = ()> = core::result::Result<T, Box<dyn StdError>>;
 
 const BIP84: &str = include_str!("data/bip-0084.mediawiki");
+const BIP86: &str = include_str!("data/bip-0086.mediawiki");
 const BIP143: &str = include_str!("data/bip-0143.mediawiki");
 const BIP173: &str = include_str!("data/bip-0173.mediawiki");
 const BIP350: &str = include_str!("data/bip-0350.mediawiki");
+const BIP340: &str = include_str!("data/bip-0340-test-vectors.csv");
+const BIP341: &str = include_str!("data/bip-0341-wallet-test-vectors.json");
 const KEY_IO_VALID: &str = include_str!("data/key_io_valid.json");
 const KEY_IO_INVALID: &str = include_str!("data/key_io_invalid.json");
 
 /// Block height, transaction identifier, input amounts, and raw transaction on each line.
 const MAINNET_P2WPKH: &str = include_str!("data/mainnet_p2wpkh.txt");
+
+/// As [`MAINNET_P2WPKH`], with the output keys of the spent coins before the raw transaction.
+const MAINNET_P2TR: &str = include_str!("data/mainnet_p2tr.txt");
 
 const VALID_SEGWIT: &str = "The following list gives valid segwit addresses";
 const INVALID_SEGWIT: &str = "The following list gives invalid segwit addresses";
@@ -75,9 +81,12 @@ fn list<'a>(spec: &'a str, heading: &str) -> Result<Vec<(&'a str, &'a str)>> {
 fn sources_match_upstream() {
 	for (data, hash) in [
 		(BIP84, "1900feec6cafca65b8c09906ca0658d2d742b4c9b44cb15678996985b6bfe627"),
+		(BIP86, "d8d01dee331da07c2562615bc1f064c1868ec3fce61184973da76d1196c7f5b0"),
 		(BIP143, "62bc71351563e68baeb12643c68355d217953ae9eb6a6e68b2b0323275b6beec"),
 		(BIP173, "b19eab06b264bbd15ad7f7d640fa34de8f4a8809fba8a6ecc3e165545b27a543"),
 		(BIP350, "94b0018abd4e674ee8ef4d13844394e43cd5803fc28895b3e5f7317fca376b3b"),
+		(BIP340, "34c9d1d9c3a88d524bc80778540dc43f8306ec249a7485293063c376db851c2d"),
+		(BIP341, "403e19fb81dd1f31e745699216308f61fb403774b2aafa87b631b8f7c042d37f"),
 		(KEY_IO_VALID, "90bd1d35d12763e0d00c5400b2c9fe551e532a821e1e466c20cad3aced70a7fe"),
 		(KEY_IO_INVALID, "c3ca74ddad7c01faaca7c26063537feb73ff2be03eb7fc83a42a655d2979261d"),
 	] {
@@ -399,6 +408,67 @@ fn mainnet_p2wpkh() -> Result {
 	Ok(())
 }
 
+/// Verifies a BIP-340 signature with libsecp256k1.
+fn verify_schnorr(hash: [u8; 32], signature: [u8; 64], key: [u8; 32]) -> Result {
+	let key = secp256k1::XOnlyPublicKey::from_byte_array(key).map_err(text)?;
+	secp256k1::schnorr::Signature::from_byte_array(signature).verify(&hash, &key).map_err(text)?;
+	Ok(())
+}
+
+#[test]
+fn mainnet_p2tr() -> Result {
+	let (mut kinds, mut counts) = (Vec::new(), Vec::new());
+	for line in MAINNET_P2TR.lines() {
+		let [_, txid, amounts, keys, raw] =
+			line.split(' ').collect::<Vec<_>>().try_into().map_err(|_| "line")?;
+		let amounts = amounts.split(',').map(|n| Ok(n.parse()?)).collect::<Result<Vec<u64>>>()?;
+		let keys = keys.split(',').map(unhex::<32>).collect::<Result<Vec<_>>>()?;
+		let raw = unhex_vec(raw)?;
+		let mut reader = Reader(&raw);
+		let version = reader.u32()?;
+		assert_eq!(reader.array()?, [0, 1]);
+		let mut inputs = inputs(&mut reader, &amounts)?;
+		for (input, index) in inputs.iter_mut().zip(0..) {
+			input.index = index;
+		}
+		let outputs = outputs(&mut reader)?;
+		let mut signatures = Vec::new();
+		for _ in &inputs {
+			assert_eq!(reader.size()?, 1);
+			signatures.push(<[u8; 64]>::try_from(reader.item()?)?);
+		}
+		let tx = Transaction::new(version, reader.u32()?, &inputs, &outputs)?;
+		assert!(reader.0.is_empty());
+
+		let mut displayed = tx.txid()?;
+		displayed.reverse();
+		assert_eq!(hex(&displayed), txid);
+
+		let hashes = Bip341::new(&tx, |input| {
+			let index = usize::try_from(input.index).map_err(|_| Error::Unsupported)?;
+			keys.get(index).copied().map(Address::P2tr).ok_or(Error::Unsupported)
+		})?;
+		for (position, (signature, key)) in signatures.iter().zip(&keys).enumerate() {
+			verify_schnorr(hashes.key_path(position)?, *signature, *key)?;
+		}
+		assert_eq!(hashes.key_path(inputs.len()), Err(Error::InvalidLength));
+
+		let witnesses: Vec<_> =
+			signatures.into_iter().map(|signature| Witness::P2tr { signature }).collect();
+		let mut buf = vec![0; tx.signed_len(&witnesses)?];
+		tx.encode_signed(&witnesses, &mut buf)?;
+		assert_eq!(buf, raw);
+
+		kinds.extend(outputs.iter().map(|output| core::mem::discriminant(&output.address)));
+		counts.push(inputs.len());
+	}
+	for text in ADDRESSES {
+		assert!(kinds.contains(&core::mem::discriminant(&Address::parse(text)?)), "{text}");
+	}
+	assert_eq!(counts, [1, 1, 2, 55]);
+	Ok(())
+}
+
 fn input(amount: u64) -> Input {
 	Input { txid: [7; 32], vout: 0, amount, sequence: u32::MAX, change: false, index: 0 }
 }
@@ -507,6 +577,39 @@ fn bip143_commits_to_every_field_but_other_amounts() -> Result {
 	}
 	// This is why the fee limit of `btc-bip84-v1` depends on true input amounts.
 	assert_eq!(hash(2, 0, &[a, input(21)], &[out, out], 0)?, base);
+	Ok(())
+}
+
+#[test]
+fn bip341_commits_to_every_field() -> Result {
+	let hash = |version, lock_time, inputs: &[Input], outputs: &[Output]| -> Result<_> {
+		let tx = Transaction::new(version, lock_time, inputs, outputs)?;
+		let hashes = Bip341::new(&tx, |input| change_address(input.index))?;
+		Ok((hashes.key_path(0)?, hashes.key_path(1)?))
+	};
+	let (a, b, out) = (input(10), Input { vout: 1, ..input(20) }, output(5));
+	let base = hash(2, 0, &[a, b], &[out, out])?;
+	assert_ne!(base.0, base.1);
+	for changed in [
+		hash(1, 0, &[a, b], &[out, out])?,
+		hash(2, 1, &[a, b], &[out, out])?,
+		hash(2, 0, &[a, b, b], &[out, out])?,
+		hash(2, 0, &[a, b], &[out])?,
+		hash(2, 0, &[a, Input { amount: 21, ..b }], &[out, out])?,
+		hash(2, 0, &[a, Input { txid: [8; 32], ..b }], &[out, out])?,
+		hash(2, 0, &[a, Input { vout: 2, ..b }], &[out, out])?,
+		hash(2, 0, &[a, Input { sequence: 0, ..b }], &[out, out])?,
+		hash(2, 0, &[a, Input { index: 1, ..b }], &[out, out])?,
+		hash(2, 0, &[a, b], &[out, output(6)])?,
+		hash(2, 0, &[a, b], &[out, Output { address: Address::P2sh([1; 20]), ..out }])?,
+	] {
+		assert_ne!(changed.0, base.0);
+		assert_ne!(changed.1, base.1);
+	}
+	let (inputs, outputs) = ([Input { index: 256, ..a }], [out]);
+	let tx = Transaction::new(2, 0, &inputs, &outputs)?;
+	let failed = Bip341::new(&tx, |input| change_address(input.index));
+	assert_eq!(failed.err(), Some(Error::Unsupported));
 	Ok(())
 }
 
@@ -827,5 +930,211 @@ mod bip84 {
 		// buffer.
 		zeroize_on_drop::<Core<Sha256>>();
 		zeroize_on_drop::<sha2::digest::block_api::Buffer<Core<Sha256>>>();
+	}
+}
+
+#[cfg(feature = "taproot")]
+mod bip86 {
+	use k256::schnorr::{self, SigningKey, VerifyingKey};
+	use sigroot_btc::Signer;
+	use sigroot_btc::hd::{Bip86Account, Mnemonic};
+	use sigroot_hd::{ExtendedPrivateKey, HARDENED};
+
+	use super::*;
+
+	const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
+		abandon abandon abandon about";
+
+	fn account() -> Result<Bip86Account> {
+		Ok(Bip86Account::from_mnemonic(&Mnemonic::parse(PHRASE)?, "", 0)?)
+	}
+
+	#[test]
+	fn vectors() -> Result {
+		assert_eq!(Bip86Account::PROFILE, "btc-bip86-v1");
+		assert!(BIP86.contains(&format!("mnemonic = {PHRASE}\n")));
+		let account = account()?;
+		for (path, change, index) in [
+			("m/86'/0'/0'/0/0", false, 0),
+			("m/86'/0'/0'/0/1", false, 1),
+			("m/86'/0'/0'/1/0", true, 0),
+		] {
+			let (_, vector) = BIP86.split_once(&format!("address = {path}\n")).ok_or("path")?;
+			let field = |name: &str| -> Result<&str> {
+				let (_, rest) = vector.split_once(name).ok_or("field")?;
+				Ok(rest.lines().next().ok_or("value")?)
+			};
+			let address = account.address(change, index)?;
+			assert_eq!(script(&address)?, field("scriptPubKey = ")?);
+			assert_eq!(address.to_string(), field("address      = ")?);
+		}
+		Ok(())
+	}
+
+	/// The vectors of BIP-340 on the implementation used for signing.
+	#[test]
+	fn bip340_vectors() -> Result {
+		let (mut signed, mut valid, mut invalid) = (0, 0, 0);
+		for line in BIP340.lines().skip(1) {
+			let fields: Vec<_> = line.split(',').collect();
+			let [_, secret, public, aux, message, signature, result, ..] = fields.as_slice() else {
+				return Err("line".into());
+			};
+			let (message, signature) = (unhex_vec(message)?, unhex_vec(signature)?);
+			if !secret.is_empty() {
+				let key = SigningKey::from_slice(&unhex_vec(secret)?)?;
+				assert_eq!(key.verifying_key().to_bytes().as_slice(), unhex_vec(public)?);
+				let ours = key.sign_raw(&message, &unhex(aux)?)?;
+				assert_eq!(ours.to_bytes().as_slice(), signature);
+				signed += 1;
+			}
+			let verified = VerifyingKey::from_slice(&unhex_vec(public)?).and_then(|key| {
+				key.verify_raw(&message, &schnorr::Signature::from_slice(&signature)?)
+			});
+			assert_eq!(verified.is_ok(), *result == "TRUE", "{line}");
+			if verified.is_ok() { valid += 1 } else { invalid += 1 }
+		}
+		assert_eq!((signed, valid, invalid), (8, 9, 10));
+		Ok(())
+	}
+
+	#[test]
+	fn derivation_limits() -> Result {
+		let seed = Mnemonic::parse(PHRASE)?.to_seed("")?;
+		let unsupported = Some(Error::Unsupported);
+		assert_eq!(Bip86Account::from_seed(&seed, HARDENED).err(), unsupported);
+		assert_eq!(account()?.address(false, HARDENED).err(), unsupported);
+		let medium = Mnemonic::from_entropy(&[0; 24])?;
+		assert_eq!(Bip86Account::from_mnemonic(&medium, "", 0).err(), unsupported);
+		assert_eq!(format!("{:?}", account()?), "Bip86Account([REDACTED])");
+		Ok(())
+	}
+
+	/// Output key of `secret` without a script tree, computed by libsecp256k1.
+	fn output_key(secret: [u8; 32]) -> Result<secp256k1::Keypair> {
+		let internal = secp256k1::Keypair::from_secret_bytes(secret).map_err(text)?;
+		let tag = Sha256::digest("TapTweak");
+		let public = internal.x_only_public_key().0.to_byte_array();
+		let tweak = Sha256::digest([&tag[..], &tag[..], &public[..]].concat()).into();
+		let tweak = secp256k1::Scalar::from_be_bytes(tweak).map_err(|_| "tweak")?;
+		Ok(internal.add_xonly_tweak(&tweak).map_err(text)?)
+	}
+
+	/// Same keys and signatures as libsecp256k1, with keys derived here separately.
+	#[test]
+	fn signatures_match_libsecp256k1() -> Result {
+		const ACCOUNT: u32 = 3;
+		let seed = Mnemonic::parse(PHRASE)?.to_seed("")?;
+		let account = Bip86Account::from_seed(&seed, ACCOUNT)?;
+		let inputs: Vec<_> = (0..40)
+			.map(|index| Input { vout: index, index, change: index % 3 == 0, ..input(1_000) })
+			.collect();
+		let outputs = [
+			output(30_000),
+			Output { address: account.address(true, 9)?, amount: 5, change: Some(9) },
+		];
+		let tx = Transaction::new(2, 978_000, &inputs, &outputs)?;
+		let mut witnesses = vec![Witness::Empty; inputs.len()];
+		account.sign(&tx, &ANY, &mut witnesses)?;
+
+		let hashes = Bip341::new(&tx, |input| account.address(input.change, input.index))?;
+		let root = ExtendedPrivateKey::from_seed(seed.expose())?;
+		for (position, (input, witness)) in inputs.iter().zip(&witnesses).enumerate() {
+			let Witness::P2tr { signature } = witness else { return Err("witness".into()) };
+			let change = if input.change { 1 } else { 0 };
+			let path = [86 | HARDENED, HARDENED, ACCOUNT | HARDENED, change, input.index];
+			let key = output_key(*root.derive_path(&path)?.private_key().expose())?;
+			let public = key.x_only_public_key().0.to_byte_array();
+			assert_eq!(account.address(input.change, input.index)?, Address::P2tr(public));
+
+			let hash = hashes.key_path(position)?;
+			let expected =
+				secp256k1::schnorr::sign_with_aux_rand(&hash, &key, &[0; 32]).to_byte_array();
+			assert_eq!(*signature, expected);
+			verify_schnorr(hash, *signature, public)?;
+		}
+		Ok(())
+	}
+
+	#[test]
+	fn failure_leaves_no_witness() -> Result {
+		let account = account()?;
+		let outputs = [output(1)];
+		let good = [input(1), Input { vout: 1, ..input(1) }];
+		let tx = Transaction::new(2, 0, &good, &outputs)?;
+		let mut signed = [Witness::Empty; 2];
+		account.sign(&tx, &ANY, &mut signed)?;
+		assert!(!signed.contains(&Witness::Empty));
+
+		let bad = [input(1), Input { vout: 1, index: HARDENED, ..input(1) }];
+		let tx_bad = Transaction::new(2, 0, &bad, &outputs)?;
+		let mut witnesses = signed;
+		assert_eq!(account.sign(&tx_bad, &ANY, &mut witnesses), Err(Error::Unsupported.into()));
+		assert_eq!(witnesses, [Witness::Empty; 2]);
+
+		let mut witnesses = signed;
+		let no_fee = Policy { max_fee: 0, ..ANY };
+		assert_eq!(account.sign(&tx, &no_fee, &mut witnesses), Err(Violation::Fee.into()));
+		assert_eq!(witnesses, [Witness::Empty; 2]);
+
+		let mut short = signed.get(1..).ok_or("short")?.to_vec();
+		assert_eq!(account.sign(&tx, &ANY, &mut short), Err(Error::InvalidLength.into()));
+		assert_eq!(short, [Witness::Empty]);
+		Ok(())
+	}
+
+	#[test]
+	fn change_is_derived() -> Result {
+		let account = account()?;
+		let policy = Policy { max_amount: 0, ..ANY };
+		let sign = |address| -> Result<_> {
+			let (inputs, outputs) = ([input(10)], [Output { address, amount: 9, change: Some(5) }]);
+			let tx = Transaction::new(2, 0, &inputs, &outputs)?;
+			Ok(account.sign(&tx, &policy, &mut [Witness::Empty]).err())
+		};
+		assert_eq!(sign(account.address(true, 5)?)?, None);
+		for address in [account.address(true, 6)?, account.address(false, 5)?] {
+			assert_eq!(sign(address)?, Some(Violation::Change.into()));
+		}
+		Ok(())
+	}
+
+	/// The attack that works on `btc-bip84-v1` does not work here: a signature made with a false
+	/// amount of any input is invalid for the real coins.
+	#[test]
+	fn two_signatures_do_not_defeat_the_fee_limit() -> Result {
+		let account = account()?;
+		let policy = Policy { max_fee: 1_000, ..ANY };
+		let a = Input { index: 1, ..input(100_000) };
+		let b = Input { vout: 1, index: 2, ..input(100_000) };
+		let outputs = [output(100_000)];
+		let sign = |inputs: &[Input; 2]| -> Result<_> {
+			let mut witnesses = [Witness::Empty; 2];
+			let tx = Transaction::new(2, 0, inputs, &outputs)?;
+			Ok(account.sign(&tx, &policy, &mut witnesses).map(|()| witnesses))
+		};
+		let truth = [a, b];
+		assert_eq!(sign(&truth)?, Err(Violation::Fee.into()));
+
+		let first = sign(&[a, Input { amount: 1_000, ..b }])??;
+		let second = sign(&[Input { amount: 1_000, ..a }, b])??;
+		let tx = Transaction::new(2, 0, &truth, &outputs)?;
+		let hashes = Bip341::new(&tx, |input| account.address(input.change, input.index))?;
+		for witnesses in [first, second] {
+			for (position, (witness, input)) in witnesses.iter().zip(&truth).enumerate() {
+				let Witness::P2tr { signature } = witness else { return Err("witness".into()) };
+				let Address::P2tr(key) = account.address(input.change, input.index)? else {
+					return Err("address".into());
+				};
+				assert!(verify_schnorr(hashes.key_path(position)?, *signature, key).is_err());
+			}
+		}
+		Ok(())
+	}
+
+	#[test]
+	fn secrets_zeroize_on_drop() {
+		fn zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+		zeroize_on_drop::<SigningKey>();
 	}
 }

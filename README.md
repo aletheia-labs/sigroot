@@ -48,7 +48,7 @@ Not covered: stack temporaries inside dependencies (for example the padded HMAC 
 | `sigroot-core` | Error types, secret containers (redacted `Debug`, zeroize on drop, no `Serialize`), fallible `Entropy` trait. |
 | `sigroot-hd` | BIP-39 mnemonics and BIP-32 secp256k1 derivation. |
 | `sigroot-eth` | Ethereum: addresses, keys, signing payloads, transactions, interpretation, policy. |
-| `sigroot-btc` | Bitcoin: recipient addresses, transactions, policy, P2WPKH and Taproot signing. Taproot signing is not implemented yet. |
+| `sigroot-btc` | Bitcoin: recipient addresses, transactions, policy, P2WPKH and Taproot signing. |
 
 ```text
 sigroot-eth        sigroot-btc
@@ -131,8 +131,6 @@ cargo run -p sigroot-eth --example offline_signer --features mnemonic
 
 ## Bitcoin
 
-> **Partly planned.** Recipient addresses, transactions, policy, and signing with `btc-bip84-v1` are implemented. `btc-bip86-v1` and the BIP-341 signing hash do not exist yet, and `taproot` adds no functionality.
-
 Mainnet only. The application builds the transaction: coin selection, fee estimation, and fetching UTXOs are on its side.
 
 ### Features of `sigroot-btc`
@@ -158,7 +156,7 @@ Addresses of other networks, witness versions above 1, and version 1 programs th
 
 `Transaction` is built from the version, the lock time, inputs that spend the account's own coins, and outputs to an `Address`. Building it checks that the amounts stay within 21 million BTC and that the outputs do not exceed the inputs. It computes the fee and the `txid`, and encodes the signed transaction (BIP-144) into a caller-provided buffer. There is no decoder.
 
-`Bip143` computes the hash to sign for each P2WPKH input, always with `SIGHASH_ALL`.
+`Bip143` computes the hash to sign for each P2WPKH input, always with `SIGHASH_ALL`. `Bip341` does the same for Taproot inputs spent by the key path, always with `SIGHASH_DEFAULT`.
 
 ### Wallet profiles `btc-bip84-v1` and `btc-bip86-v1`
 
@@ -176,7 +174,7 @@ Two independent profiles. All inputs of one transaction come from the same profi
 
 Recipients for both profiles: P2PKH, P2SH, P2WPKH, P2WSH, and P2TR, as Base58, bech32, and bech32m addresses. An output target is one of these five script types, never raw script bytes.
 
-`Signer` takes the whole transaction and its policy in one call and produces the witnesses of every input, or an error and no witness. There is no way to sign a single input. `hd::Bip84Account` is the in-memory signer of `btc-bip84-v1`; it derives the key of each input itself and never exposes private keys.
+`Signer` takes the whole transaction and its policy in one call and produces the witnesses of every input, or an error and no witness. There is no way to sign a single input. `hd::Bip84Account` and `hd::Bip86Account` are the in-memory signers of the two profiles; they derive the key of each input themselves and never expose private keys.
 
 `Policy` holds an optional recipient list, the maximum sum sent out, the maximum absolute fee, and the maximum number of inputs and outputs. It also refuses a transaction that spends the same coin twice. An output counts as change only if it declares an index on the change branch and the signer derives the same address there; a false declaration is refused, and an own address without a declaration counts as a payment.
 
