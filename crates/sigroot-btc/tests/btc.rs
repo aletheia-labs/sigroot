@@ -10,6 +10,7 @@ use sigroot_btc::{
 
 type Result<T = ()> = core::result::Result<T, Box<dyn StdError>>;
 
+const BIP84: &str = include_str!("data/bip-0084.mediawiki");
 const BIP143: &str = include_str!("data/bip-0143.mediawiki");
 const BIP173: &str = include_str!("data/bip-0173.mediawiki");
 const BIP350: &str = include_str!("data/bip-0350.mediawiki");
@@ -73,6 +74,7 @@ fn list<'a>(spec: &'a str, heading: &str) -> Result<Vec<(&'a str, &'a str)>> {
 #[test]
 fn sources_match_upstream() {
 	for (data, hash) in [
+		(BIP84, "1900feec6cafca65b8c09906ca0658d2d742b4c9b44cb15678996985b6bfe627"),
 		(BIP143, "62bc71351563e68baeb12643c68355d217953ae9eb6a6e68b2b0323275b6beec"),
 		(BIP173, "b19eab06b264bbd15ad7f7d640fa34de8f4a8809fba8a6ecc3e165545b27a543"),
 		(BIP350, "94b0018abd4e674ee8ef4d13844394e43cd5803fc28895b3e5f7317fca376b3b"),
@@ -526,4 +528,166 @@ fn counts_use_compact_sizes() -> Result {
 		assert_eq!(Some(raw.len()), len);
 	}
 	Ok(())
+}
+
+#[test]
+fn empty_witness_is_not_encoded() -> Result {
+	let (inputs, outputs) = ([input(1)], [output(1)]);
+	let tx = Transaction::new(2, 0, &inputs, &outputs)?;
+	assert_eq!(tx.signed_len(&[Witness::Empty]), Err(Error::InvalidLength));
+	assert_eq!(tx.encode_signed(&[Witness::Empty], &mut [0; 200]), Err(Error::InvalidLength));
+	Ok(())
+}
+
+#[cfg(feature = "p2wpkh")]
+mod bip84 {
+	use sigroot_btc::hd::{self, Bip84Account, Mnemonic, WordCount};
+	use sigroot_btc::{Entropy, Policy, Signer};
+	use sigroot_hd::{ExtendedPrivateKey, HARDENED};
+
+	use super::*;
+
+	const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
+		abandon abandon abandon about";
+
+	fn account() -> Result<Bip84Account> {
+		Ok(Bip84Account::from_mnemonic(&Mnemonic::parse(PHRASE)?, "", 0)?)
+	}
+
+	#[test]
+	fn vectors() -> Result {
+		assert_eq!(Bip84Account::PROFILE, "btc-bip84-v1");
+		assert!(BIP84.contains(&format!("mnemonic = {PHRASE}\n")));
+		let account = account()?;
+		for (path, change, index) in [
+			("m/84'/0'/0'/0/0", false, 0),
+			("m/84'/0'/0'/0/1", false, 1),
+			("m/84'/0'/0'/1/0", true, 0),
+		] {
+			let (_, vector) = BIP84.split_once(&format!("address = {path}\n")).ok_or("path")?;
+			let field = |name: &str| -> Result<&str> {
+				let (_, rest) = vector.split_once(name).ok_or("field")?;
+				Ok(rest.lines().next().ok_or("value")?)
+			};
+			assert_eq!(hex(&account.public_key(change, index)?), field("pubkey  = ")?);
+			assert_eq!(account.address(change, index)?.to_string(), field("address = ")?);
+		}
+		Ok(())
+	}
+
+	#[test]
+	fn derivation_limits() -> Result {
+		let mnemonic = Mnemonic::parse(PHRASE)?;
+		let seed = mnemonic.to_seed("")?;
+		let unsupported = Some(Error::Unsupported);
+		assert_eq!(Bip84Account::from_seed(&seed, HARDENED).err(), unsupported);
+		assert!(Bip84Account::from_seed(&seed, HARDENED - 1).is_ok());
+		let account = account()?;
+		for change in [false, true] {
+			assert_eq!(account.public_key(change, HARDENED).err(), unsupported);
+			assert_eq!(account.address(change, u32::MAX).err(), unsupported);
+			assert!(account.address(change, HARDENED - 1).is_ok());
+		}
+		for (len, accepted) in [(16, true), (20, false), (24, false), (28, false), (32, true)] {
+			let mnemonic = Mnemonic::from_entropy(&vec![0; len])?;
+			let result = Bip84Account::from_mnemonic(&mnemonic, "", 0);
+			assert_eq!(result.err(), (!accepted).then_some(Error::Unsupported), "{len}");
+		}
+		assert_ne!(
+			Bip84Account::from_mnemonic(&mnemonic, "TREZOR", 0)?.address(false, 0)?,
+			account.address(false, 0)?
+		);
+		assert_eq!(format!("{account:?}"), "Bip84Account([REDACTED])");
+		Ok(())
+	}
+
+	struct Source(core::result::Result<u8, Error>);
+
+	impl Entropy for Source {
+		fn fill(&mut self, dest: &mut [u8]) -> core::result::Result<(), Error> {
+			dest.fill(self.0?);
+			Ok(())
+		}
+	}
+
+	#[test]
+	fn generates_24_words() -> Result {
+		assert_eq!(hd::generate_mnemonic(&mut Source(Ok(0)))?.word_count(), WordCount::W24);
+		let failing = hd::generate_mnemonic(&mut Source(Err(Error::Entropy)));
+		assert_eq!(failing.err(), Some(Error::Entropy));
+		Ok(())
+	}
+
+	/// Same signatures as libsecp256k1 over the same hash, with keys derived here separately.
+	#[test]
+	fn signatures_match_libsecp256k1() -> Result {
+		const ACCOUNT: u32 = 3;
+		let seed = Mnemonic::parse(PHRASE)?.to_seed("")?;
+		let account = Bip84Account::from_seed(&seed, ACCOUNT)?;
+		let inputs: Vec<_> = (0..40)
+			.map(|index| Input { vout: index, index, change: index % 3 == 0, ..input(1_000) })
+			.collect();
+		let outputs = [output(30_000), Output { address: account.address(true, 9)?, amount: 5 }];
+		let tx = Transaction::new(2, 978_000, &inputs, &outputs)?;
+		let mut witnesses = vec![Witness::Empty; inputs.len()];
+		account.sign(&tx, &Policy, &mut witnesses)?;
+
+		let hashes = Bip143::new(&tx)?;
+		let root = ExtendedPrivateKey::from_seed(seed.expose())?;
+		for (position, (input, witness)) in inputs.iter().zip(&witnesses).enumerate() {
+			let Witness::P2wpkh { signature, public_key } = witness else {
+				return Err("witness".into());
+			};
+			let change = if input.change { 1 } else { 0 };
+			let path = [84 | HARDENED, HARDENED, ACCOUNT | HARDENED, change, input.index];
+			let secret = *root.derive_path(&path)?.private_key().expose();
+			let secret = secp256k1::SecretKey::from_secret_bytes(secret).map_err(text)?;
+			assert_eq!(secp256k1::PublicKey::from_secret_key(&secret).serialize(), *public_key);
+
+			let hash = hashes.p2wpkh(position, &key_hash(public_key)?)?;
+			let message = secp256k1::Message::from_digest(hash);
+			let expected = secp256k1::ecdsa::sign(message, &secret).serialize_compact();
+			assert_eq!([*signature.r(), *signature.s()].concat(), expected);
+			verify(hash, signature, public_key)?;
+		}
+		let mut buf = vec![0; tx.signed_len(&witnesses)?];
+		assert_eq!(tx.encode_signed(&witnesses, &mut buf)?, buf.len());
+		Ok(())
+	}
+
+	#[test]
+	fn failure_leaves_no_witness() -> Result {
+		let account = account()?;
+		let outputs = [output(1)];
+		let good = [input(1), input(1)];
+		let tx = Transaction::new(2, 0, &good, &outputs)?;
+		let mut signed = [Witness::Empty; 2];
+		account.sign(&tx, &Policy, &mut signed)?;
+		assert!(!signed.contains(&Witness::Empty));
+
+		let bad = [input(1), Input { index: HARDENED, ..input(1) }];
+		let mut witnesses = signed;
+		let tx_bad = Transaction::new(2, 0, &bad, &outputs)?;
+		assert_eq!(account.sign(&tx_bad, &Policy, &mut witnesses), Err(Error::Unsupported));
+		assert_eq!(witnesses, [Witness::Empty; 2]);
+
+		let [first, second] = signed;
+		for mut witnesses in [vec![], vec![first], vec![first, second, first]] {
+			assert_eq!(account.sign(&tx, &Policy, &mut witnesses), Err(Error::InvalidLength));
+			assert!(witnesses.iter().all(|witness| *witness == Witness::Empty));
+		}
+		Ok(())
+	}
+
+	type Core<D> = <D as sha2::digest::block_api::CoreProxy>::Core;
+
+	#[test]
+	fn secrets_zeroize_on_drop() {
+		fn zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+		zeroize_on_drop::<k256::ecdsa::SigningKey>();
+		// The RFC 6979 state: `Hmac` has no marker of its own; it is two of these cores and this
+		// buffer.
+		zeroize_on_drop::<Core<Sha256>>();
+		zeroize_on_drop::<sha2::digest::block_api::Buffer<Core<Sha256>>>();
+	}
 }
