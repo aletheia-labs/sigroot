@@ -1,0 +1,257 @@
+use crate::encode::{Counter, Sink, SliceSink, compact_size, hash, prefixed};
+use crate::{Address, EcdsaSignature, Error};
+
+/// Largest amount in satoshi, for one input or output and for their sums: 21 million BTC.
+pub const MAX_MONEY: u64 = 2_100_000_000_000_000;
+
+const SIGHASH_ALL: u8 = 1;
+
+/// Transaction input that spends a coin of the signing account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Input {
+	/// Transaction that created the coin, in the byte order of the encoding. Block explorers and
+	/// wallets display the reverse.
+	pub txid: [u8; 32],
+	/// Index of the coin among the outputs of that transaction.
+	pub vout: u32,
+	/// Amount of the coin in satoshi.
+	pub amount: u64,
+	/// Sequence number.
+	pub sequence: u32,
+	/// Whether the key that owns the coin is on the change branch.
+	pub change: bool,
+	/// Index of the key that owns the coin.
+	pub index: u32,
+}
+
+/// Transaction output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Output {
+	/// Recipient.
+	pub address: Address,
+	/// Amount in satoshi.
+	pub amount: u64,
+}
+
+/// Unsigned transaction with checked amounts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Transaction<'a> {
+	version: u32,
+	lock_time: u32,
+	inputs: &'a [Input],
+	outputs: &'a [Output],
+	fee: u64,
+}
+
+/// Proof that the owner of an input authorized the transaction.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Witness {
+	/// Spends a P2WPKH coin.
+	P2wpkh {
+		/// Signature with `SIGHASH_ALL`.
+		signature: EcdsaSignature,
+		/// Compressed SEC1 public key.
+		public_key: [u8; 33],
+	},
+}
+
+impl<'a> Transaction<'a> {
+	/// Checks the amounts and builds a transaction.
+	///
+	/// # Errors
+	///
+	/// Returns [`Error::InvalidLength`] without inputs or outputs, and [`Error::LimitExceeded`] if
+	/// the inputs or the outputs add up to more than [`MAX_MONEY`], or the outputs to more than the
+	/// inputs.
+	pub fn new(
+		version: u32,
+		lock_time: u32,
+		inputs: &'a [Input],
+		outputs: &'a [Output],
+	) -> Result<Self, Error> {
+		if inputs.is_empty() || outputs.is_empty() {
+			return Err(Error::InvalidLength);
+		}
+		let spent = total(inputs.iter().map(|input| input.amount))?;
+		let sent = total(outputs.iter().map(|output| output.amount))?;
+		let fee = spent.checked_sub(sent).ok_or(Error::LimitExceeded)?;
+		Ok(Self { version, lock_time, inputs, outputs, fee })
+	}
+
+	/// Version.
+	pub const fn version(&self) -> u32 {
+		self.version
+	}
+
+	/// Lock time.
+	pub const fn lock_time(&self) -> u32 {
+		self.lock_time
+	}
+
+	/// Inputs.
+	pub const fn inputs(&self) -> &'a [Input] {
+		self.inputs
+	}
+
+	/// Outputs.
+	pub const fn outputs(&self) -> &'a [Output] {
+		self.outputs
+	}
+
+	/// Fee in satoshi. Only as true as the input amounts.
+	pub const fn fee(&self) -> u64 {
+		self.fee
+	}
+
+	/// Transaction identifier, in the byte order of the encoding. Does not depend on witnesses.
+	///
+	/// # Errors
+	///
+	/// Returns an error if the transaction cannot be encoded.
+	pub fn txid(&self) -> Result<[u8; 32], Error> {
+		hash(|s| {
+			s.put(&self.version.to_le_bytes())?;
+			self.write_body(s)?;
+			s.put(&self.lock_time.to_le_bytes())
+		})
+	}
+
+	/// Length of the signed encoding.
+	///
+	/// # Errors
+	///
+	/// Returns [`Error::InvalidLength`] unless there is one witness per input.
+	pub fn signed_len(&self, witnesses: &[Witness]) -> Result<usize, Error> {
+		let mut counter = Counter::default();
+		self.write_signed(&mut counter, witnesses)?;
+		Ok(counter.0)
+	}
+
+	/// Writes the signed encoding (BIP-144) into `buf` and returns its length. `witnesses` are in
+	/// the order of the inputs and are not verified.
+	///
+	/// # Errors
+	///
+	/// Returns [`Error::InvalidLength`] unless there is one witness per input, and
+	/// [`Error::BufferTooSmall`] if `buf` is too short.
+	pub fn encode_signed(&self, witnesses: &[Witness], buf: &mut [u8]) -> Result<usize, Error> {
+		let mut sink = SliceSink::new(buf);
+		self.write_signed(&mut sink, witnesses)?;
+		Ok(sink.len())
+	}
+
+	fn write_signed(&self, s: &mut dyn Sink, witnesses: &[Witness]) -> Result<(), Error> {
+		if witnesses.len() != self.inputs.len() {
+			return Err(Error::InvalidLength);
+		}
+		s.put(&self.version.to_le_bytes())?;
+		// Marker and flag of a transaction with witnesses.
+		s.put(&[0, 1])?;
+		self.write_body(s)?;
+		witnesses.iter().try_for_each(|witness| witness.write(s))?;
+		s.put(&self.lock_time.to_le_bytes())
+	}
+
+	fn write_body(&self, s: &mut dyn Sink) -> Result<(), Error> {
+		compact_size(s, self.inputs.len())?;
+		for input in self.inputs {
+			input.write_outpoint(s)?;
+			// Empty input script.
+			compact_size(s, 0)?;
+			s.put(&input.sequence.to_le_bytes())?;
+		}
+		compact_size(s, self.outputs.len())?;
+		self.write_outputs(s)
+	}
+
+	fn write_outputs(&self, s: &mut dyn Sink) -> Result<(), Error> {
+		self.outputs.iter().try_for_each(|output| {
+			s.put(&output.amount.to_le_bytes())?;
+			prefixed(s, &|s| output.address.write_script(s))
+		})
+	}
+}
+
+/// Sum of amounts, at most [`MAX_MONEY`]. No amount can exceed a sum within the limit.
+fn total(mut amounts: impl Iterator<Item = u64>) -> Result<u64, Error> {
+	amounts
+		.try_fold(0_u64, |sum, amount| sum.checked_add(amount).filter(|sum| *sum <= MAX_MONEY))
+		.ok_or(Error::LimitExceeded)
+}
+
+impl Input {
+	fn write_outpoint(&self, s: &mut dyn Sink) -> Result<(), Error> {
+		s.put(&self.txid)?;
+		s.put(&self.vout.to_le_bytes())
+	}
+}
+
+impl Witness {
+	fn write(&self, s: &mut dyn Sink) -> Result<(), Error> {
+		match self {
+			Self::P2wpkh { signature, public_key } => {
+				compact_size(s, 2)?;
+				prefixed(s, &|s| {
+					signature.write_der(s)?;
+					s.put(&[SIGHASH_ALL])
+				})?;
+				prefixed(s, &|s| s.put(public_key))
+			},
+		}
+	}
+}
+
+/// BIP-143 signing hashes of a transaction, with `SIGHASH_ALL`.
+///
+/// The parts common to all inputs are hashed once.
+#[derive(Clone, Copy, Debug)]
+pub struct Bip143<'a> {
+	tx: Transaction<'a>,
+	outpoints: [u8; 32],
+	sequences: [u8; 32],
+	outputs: [u8; 32],
+}
+
+impl<'a> Bip143<'a> {
+	/// Hashes the parts of `tx` common to all inputs.
+	///
+	/// # Errors
+	///
+	/// Returns an error if the transaction cannot be encoded.
+	pub fn new(tx: &Transaction<'a>) -> Result<Self, Error> {
+		Ok(Self {
+			tx: *tx,
+			outpoints: hash(|s| tx.inputs.iter().try_for_each(|input| input.write_outpoint(s)))?,
+			sequences: hash(|s| {
+				tx.inputs.iter().try_for_each(|input| s.put(&input.sequence.to_le_bytes()))
+			})?,
+			outputs: hash(|s| tx.write_outputs(s))?,
+		})
+	}
+
+	/// Hash to sign for the P2WPKH input at position `input`, owned by the compressed public key
+	/// with HASH160 `key_hash`.
+	///
+	/// The hash commits to the amount of this input only, not to the amounts of the others.
+	///
+	/// # Errors
+	///
+	/// Returns [`Error::InvalidLength`] if there is no such input.
+	pub fn p2wpkh(&self, input: usize, key_hash: &[u8; 20]) -> Result<[u8; 32], Error> {
+		let input = self.tx.inputs.get(input).ok_or(Error::InvalidLength)?;
+		hash(|s| {
+			s.put(&self.tx.version.to_le_bytes())?;
+			s.put(&self.outpoints)?;
+			s.put(&self.sequences)?;
+			input.write_outpoint(s)?;
+			// A P2WPKH coin is signed as if its script were the P2PKH script of the same key.
+			prefixed(s, &|s| Address::P2pkh(*key_hash).write_script(s))?;
+			s.put(&input.amount.to_le_bytes())?;
+			s.put(&input.sequence.to_le_bytes())?;
+			s.put(&self.outputs)?;
+			s.put(&self.tx.lock_time.to_le_bytes())?;
+			s.put(&u32::from(SIGHASH_ALL).to_le_bytes())
+		})
+	}
+}

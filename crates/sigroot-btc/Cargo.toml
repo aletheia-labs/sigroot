@@ -17,6 +17,9 @@ sigroot-core.workspace = true
 sigroot-hd = { workspace = true, optional = true }
 zeroize = { workspace = true, optional = true }
 
+[dev-dependencies]
+secp256k1.workspace = true
+
 [features]
 # `hmac` is not imported: listing it turns on its `zeroize` feature, so the RFC 6979 state
 # inside `k256` is cleared on drop.

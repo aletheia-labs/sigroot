@@ -1,6 +1,7 @@
 use core::fmt;
 
 use crate::bech32::{self, Variant};
+use crate::encode::{Sink, SliceSink};
 use crate::hash::hash160;
 use crate::{Error, base58};
 
@@ -101,13 +102,13 @@ impl Address {
 	///
 	/// Returns [`Error::BufferTooSmall`] if `buf` is too short.
 	pub fn encode_script(&self, buf: &mut [u8]) -> Result<usize, Error> {
-		let mut len = 0_usize;
-		for part in self.script() {
-			let end = len.checked_add(part.len()).ok_or(Error::BufferTooSmall)?;
-			buf.get_mut(len..end).ok_or(Error::BufferTooSmall)?.copy_from_slice(part);
-			len = end;
-		}
-		Ok(len)
+		let mut sink = SliceSink::new(buf);
+		self.write_script(&mut sink)?;
+		Ok(sink.len())
+	}
+
+	pub(crate) fn write_script(&self, s: &mut dyn Sink) -> Result<(), Error> {
+		self.script().into_iter().try_for_each(|part| s.put(part))
 	}
 }
 

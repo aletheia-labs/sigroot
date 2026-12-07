@@ -48,7 +48,7 @@ Not covered: stack temporaries inside dependencies (for example the padded HMAC 
 | `sigroot-core` | Error types, secret containers (redacted `Debug`, zeroize on drop, no `Serialize`), fallible `Entropy` trait. |
 | `sigroot-hd` | BIP-39 mnemonics and BIP-32 secp256k1 derivation. |
 | `sigroot-eth` | Ethereum: addresses, keys, signing payloads, transactions, interpretation, policy. |
-| `sigroot-btc` | Bitcoin: recipient addresses, transactions, policy, P2WPKH and Taproot signing. Only recipient addresses are implemented today. |
+| `sigroot-btc` | Bitcoin: recipient addresses, transactions, policy, P2WPKH and Taproot signing. Only addresses, transactions, and the P2WPKH signing hash are implemented today. |
 
 ```text
 sigroot-eth        sigroot-btc
@@ -131,7 +131,7 @@ cargo run -p sigroot-eth --example offline_signer --features mnemonic
 
 ## Bitcoin
 
-> **Partly planned.** Only recipient addresses are implemented. The rest of this section describes the intended design: transactions, signing hashes, policy, keys, and wallet profiles do not exist yet, and the features `p2wpkh`, `taproot`, `mnemonic`, and `nfkd` add no functionality.
+> **Partly planned.** Recipient addresses, transactions, and the BIP-143 signing hash are implemented. The rest of this section describes the intended design: the BIP-341 signing hash, policy, keys, signing, and wallet profiles do not exist yet, and the features `p2wpkh`, `taproot`, `mnemonic`, and `nfkd` add no functionality.
 
 Mainnet only. The application builds the transaction: coin selection, fee estimation, and fetching UTXOs are on its side.
 
@@ -153,6 +153,12 @@ Both signing hashes are in the base because they need only SHA-256; a feature ga
 `Address` is one of five mainnet types: P2PKH and P2SH (Base58Check), P2WPKH and P2WSH (bech32), and P2TR (bech32m). It parses and formats text and encodes the output script.
 
 Addresses of other networks, witness versions above 1, and version 1 programs that are not 32 bytes long are refused. BIP-350 recommends accepting the latter two so that future soft forks work; today anyone can spend coins sent to them. Public keys are not checked to be points on the curve, because the base contains no curve code.
+
+### Transactions
+
+`Transaction` is built from the version, the lock time, inputs that spend the account's own coins, and outputs to an `Address`. Building it checks that the amounts stay within 21 million BTC and that the outputs do not exceed the inputs. It computes the fee and the `txid`, and encodes the signed transaction (BIP-144) into a caller-provided buffer. There is no decoder.
+
+`Bip143` computes the hash to sign for each P2WPKH input, always with `SIGHASH_ALL`.
 
 ### Wallet profiles `btc-bip84-v1` and `btc-bip86-v1`
 

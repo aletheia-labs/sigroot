@@ -1,16 +1,23 @@
-//! Bitcoin tests against unmodified upstream vectors.
+//! Bitcoin tests against unmodified upstream vectors, mainnet transactions, and libsecp256k1.
 
 use core::error::Error as StdError;
 
 use sha2::{Digest, Sha256};
-use sigroot_btc::{Address, Error, MAX_SCRIPT_LEN};
+use sigroot_btc::{
+	Address, Bip143, EcdsaSignature, Error, Input, MAX_MONEY, MAX_SCRIPT_LEN, Output, Transaction,
+	Witness,
+};
 
 type Result<T = ()> = core::result::Result<T, Box<dyn StdError>>;
 
+const BIP143: &str = include_str!("data/bip-0143.mediawiki");
 const BIP173: &str = include_str!("data/bip-0173.mediawiki");
 const BIP350: &str = include_str!("data/bip-0350.mediawiki");
 const KEY_IO_VALID: &str = include_str!("data/key_io_valid.json");
 const KEY_IO_INVALID: &str = include_str!("data/key_io_invalid.json");
+
+/// Block height, transaction identifier, input amounts, and raw transaction on each line.
+const MAINNET_P2WPKH: &str = include_str!("data/mainnet_p2wpkh.txt");
 
 const VALID_SEGWIT: &str = "The following list gives valid segwit addresses";
 const INVALID_SEGWIT: &str = "The following list gives invalid segwit addresses";
@@ -28,13 +35,19 @@ fn hex(bytes: &[u8]) -> String {
 	bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn unhex<const N: usize>(s: &str) -> Result<[u8; N]> {
-	let bytes: Vec<u8> = s
-		.as_bytes()
+fn unhex_vec(s: &str) -> Result<Vec<u8>> {
+	s.as_bytes()
 		.chunks(2)
 		.map(|pair| Ok(u8::from_str_radix(core::str::from_utf8(pair)?, 16)?))
-		.collect::<Result<_>>()?;
-	Ok(bytes.as_slice().try_into()?)
+		.collect()
+}
+
+fn unhex<const N: usize>(s: &str) -> Result<[u8; N]> {
+	Ok(unhex_vec(s)?.as_slice().try_into()?)
+}
+
+fn sha256d(data: &[u8]) -> [u8; 32] {
+	Sha256::digest(Sha256::digest(data)).into()
 }
 
 fn script(address: &Address) -> Result<String> {
@@ -60,6 +73,7 @@ fn list<'a>(spec: &'a str, heading: &str) -> Result<Vec<(&'a str, &'a str)>> {
 #[test]
 fn sources_match_upstream() {
 	for (data, hash) in [
+		(BIP143, "62bc71351563e68baeb12643c68355d217953ae9eb6a6e68b2b0323275b6beec"),
 		(BIP173, "b19eab06b264bbd15ad7f7d640fa34de8f4a8809fba8a6ecc3e165545b27a543"),
 		(BIP350, "94b0018abd4e674ee8ef4d13844394e43cd5803fc28895b3e5f7317fca376b3b"),
 		(KEY_IO_VALID, "90bd1d35d12763e0d00c5400b2c9fe551e532a821e1e466c20cad3aced70a7fe"),
@@ -206,6 +220,310 @@ fn script_buffer_is_checked() -> Result {
 		assert_eq!(address.encode_script(&mut vec![0; len]), Ok(len));
 		let short = len.checked_sub(1).ok_or("len")?;
 		assert_eq!(address.encode_script(&mut vec![0; short]), Err(Error::BufferTooSmall));
+	}
+	Ok(())
+}
+
+/// Reads fields from the front of raw bytes.
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+	fn take(&mut self, len: usize) -> Result<&'a [u8]> {
+		let (head, tail) = self.0.split_at_checked(len).ok_or("end of data")?;
+		self.0 = tail;
+		Ok(head)
+	}
+
+	fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
+		Ok(self.take(N)?.try_into()?)
+	}
+
+	fn u32(&mut self) -> Result<u32> {
+		Ok(u32::from_le_bytes(self.array()?))
+	}
+
+	fn size(&mut self) -> Result<usize> {
+		match self.array()? {
+			[0xfd] => Ok(u16::from_le_bytes(self.array()?).into()),
+			[n @ 0..=0xfc] => Ok(n.into()),
+			_ => Err("size".into()),
+		}
+	}
+
+	fn item(&mut self) -> Result<&'a [u8]> {
+		let len = self.size()?;
+		self.take(len)
+	}
+}
+
+fn address(script: &[u8]) -> Result<Address> {
+	Ok(match script {
+		[0x76, 0xa9, 0x14, hash @ .., 0x88, 0xac] => Address::P2pkh(hash.try_into()?),
+		[0xa9, 0x14, hash @ .., 0x87] => Address::P2sh(hash.try_into()?),
+		[0x00, 0x14, hash @ ..] => Address::P2wpkh(hash.try_into()?),
+		[0x00, 0x20, hash @ ..] => Address::P2wsh(hash.try_into()?),
+		[0x51, 0x20, key @ ..] => Address::P2tr(key.try_into()?),
+		_ => return Err("script".into()),
+	})
+}
+
+fn inputs(reader: &mut Reader<'_>, amounts: &[u64]) -> Result<Vec<Input>> {
+	assert_eq!(reader.size()?, amounts.len());
+	let input = |&amount| {
+		let (txid, vout) = (reader.array()?, reader.u32()?);
+		assert!(reader.item()?.is_empty());
+		Ok(Input { txid, vout, amount, sequence: reader.u32()?, change: false, index: 0 })
+	};
+	amounts.iter().map(input).collect()
+}
+
+fn outputs(reader: &mut Reader<'_>) -> Result<Vec<Output>> {
+	(0..reader.size()?)
+		.map(|_| {
+			let amount = u64::from_le_bytes(reader.array()?);
+			Ok(Output { address: address(reader.item()?)?, amount })
+		})
+		.collect()
+}
+
+/// Without its `std` feature, `secp256k1::Error` does not implement `Error`.
+fn text(error: secp256k1::Error) -> String {
+	error.to_string()
+}
+
+/// Signature from DER followed by `SIGHASH_ALL`, parsed by libsecp256k1.
+fn signature(item: &[u8]) -> Result<EcdsaSignature> {
+	let (1, der) = item.split_last().ok_or("empty")? else { return Err("hash type".into()) };
+	let compact = secp256k1::ecdsa::Signature::from_der(der).map_err(text)?.serialize_compact();
+	let (r, s) = compact.split_first_chunk::<32>().ok_or("compact")?;
+	Ok(EcdsaSignature::new(*r, s.try_into()?)?)
+}
+
+/// Verifies `signature` with libsecp256k1.
+fn verify(hash: [u8; 32], signature: &EcdsaSignature, public_key: &[u8; 33]) -> Result {
+	let compact = [*signature.r(), *signature.s()].concat();
+	let key = secp256k1::PublicKey::from_slice(public_key).map_err(text)?;
+	secp256k1::ecdsa::Signature::from_compact(&compact)
+		.and_then(|signature| signature.verify(secp256k1::Message::from_digest(hash), &key))
+		.map_err(text)?;
+	Ok(())
+}
+
+fn key_hash(public_key: &[u8; 33]) -> Result<[u8; 20]> {
+	match Address::p2wpkh(public_key)? {
+		Address::P2wpkh(hash) => Ok(hash),
+		_ => Err("address".into()),
+	}
+}
+
+#[test]
+fn bip143_example() -> Result {
+	let (_, example) = BIP143.split_once("=== Native P2WPKH ===").ok_or("example")?;
+	let (example, _) = example.split_once("=== P2SH-P2WPKH ===").ok_or("end")?;
+	let field = |name: &str| -> Result<&str> {
+		let (_, rest) = example.split_once(name).ok_or("field")?;
+		Ok(rest.split_whitespace().next().ok_or("value")?)
+	};
+
+	let raw = unhex_vec(field("The following is an unsigned transaction:")?)?;
+	let mut reader = Reader(&raw);
+	let version = reader.u32()?;
+	let inputs = inputs(&mut reader, &[625_000_000, 600_000_000])?;
+	let outputs = outputs(&mut reader)?;
+	let tx = Transaction::new(version, reader.u32()?, &inputs, &outputs)?;
+	assert!(reader.0.is_empty());
+	assert_eq!(tx.txid()?, sha256d(&raw));
+
+	let public_key = unhex::<33>(field("public key   :")?)?;
+	let hash = Bip143::new(&tx)?.p2wpkh(1, &key_hash(&public_key)?)?;
+	assert_eq!(hex(&hash), field("sigHash:")?);
+	verify(hash, &signature(&unhex_vec(field("signature:")?)?)?, &public_key)
+}
+
+#[test]
+fn mainnet_p2wpkh() -> Result {
+	let (mut kinds, mut lengths, mut counts) = (Vec::new(), Vec::new(), Vec::new());
+	for line in MAINNET_P2WPKH.lines() {
+		let [_, txid, amounts, raw] =
+			line.split(' ').collect::<Vec<_>>().try_into().map_err(|_| "line")?;
+		let amounts = amounts.split(',').map(|n| Ok(n.parse()?)).collect::<Result<Vec<u64>>>()?;
+		let raw = unhex_vec(raw)?;
+		let mut reader = Reader(&raw);
+		let version = reader.u32()?;
+		assert_eq!(reader.array()?, [0, 1]);
+		let inputs = inputs(&mut reader, &amounts)?;
+		let outputs = outputs(&mut reader)?;
+		let mut keys = Vec::new();
+		for _ in &inputs {
+			assert_eq!(reader.size()?, 2);
+			let der = reader.item()?;
+			keys.push((signature(der)?, <[u8; 33]>::try_from(reader.item()?)?));
+			lengths.push(der.len());
+		}
+		let tx = Transaction::new(version, reader.u32()?, &inputs, &outputs)?;
+		assert!(reader.0.is_empty());
+
+		let mut displayed = tx.txid()?;
+		displayed.reverse();
+		assert_eq!(hex(&displayed), txid);
+
+		let hashes = Bip143::new(&tx)?;
+		for (position, (signature, public_key)) in keys.iter().enumerate() {
+			verify(hashes.p2wpkh(position, &key_hash(public_key)?)?, signature, public_key)?;
+		}
+
+		let witnesses: Vec<_> = keys
+			.into_iter()
+			.map(|(signature, public_key)| Witness::P2wpkh { signature, public_key })
+			.collect();
+		let mut buf = vec![0; tx.signed_len(&witnesses)?];
+		assert_eq!(tx.encode_signed(&witnesses, &mut buf)?, raw.len());
+		assert_eq!(buf, raw);
+		buf.pop();
+		assert_eq!(tx.encode_signed(&witnesses, &mut buf), Err(Error::BufferTooSmall));
+		let fewer = witnesses.get(1..).ok_or("witnesses")?;
+		assert_eq!(tx.signed_len(fewer), Err(Error::InvalidLength));
+		assert_eq!(hashes.p2wpkh(inputs.len(), &[0; 20]), Err(Error::InvalidLength));
+
+		kinds.extend(outputs.iter().map(|output| core::mem::discriminant(&output.address)));
+		counts.push(inputs.len());
+	}
+	// What the sample covers: every output type, every DER length, and a three-byte count.
+	for text in ADDRESSES {
+		assert!(kinds.contains(&core::mem::discriminant(&Address::parse(text)?)), "{text}");
+	}
+	assert!([70, 71, 72].iter().all(|len| lengths.contains(len)));
+	assert_eq!(counts, [1, 2, 3, 260]);
+	Ok(())
+}
+
+fn input(amount: u64) -> Input {
+	Input { txid: [7; 32], vout: 0, amount, sequence: u32::MAX, change: false, index: 0 }
+}
+
+fn output(amount: u64) -> Output {
+	Output { address: Address::P2wpkh([1; 20]), amount }
+}
+
+#[test]
+fn bip143_commits_to_every_field_but_other_amounts() -> Result {
+	let hash = |version, lock_time, inputs: &[Input], outputs: &[Output], key: u8| -> Result<_> {
+		let tx = Transaction::new(version, lock_time, inputs, outputs)?;
+		Ok(Bip143::new(&tx)?.p2wpkh(0, &[key; 20])?)
+	};
+	let (a, b, out) = (input(10), input(20), output(5));
+	let base = hash(2, 0, &[a, b], &[out, out], 0)?;
+	for changed in [
+		hash(1, 0, &[a, b], &[out, out], 0)?,
+		hash(2, 1, &[a, b], &[out, out], 0)?,
+		hash(2, 0, &[a, b], &[out, out], 1)?,
+		hash(2, 0, &[a], &[out, out], 0)?,
+		hash(2, 0, &[a, b], &[out], 0)?,
+		hash(2, 0, &[input(11), b], &[out, out], 0)?,
+		hash(2, 0, &[a, Input { txid: [8; 32], ..b }], &[out, out], 0)?,
+		hash(2, 0, &[a, Input { vout: 1, ..b }], &[out, out], 0)?,
+		hash(2, 0, &[a, Input { sequence: 0, ..b }], &[out, out], 0)?,
+		hash(2, 0, &[a, b], &[out, output(6)], 0)?,
+		hash(2, 0, &[a, b], &[out, Output { address: Address::P2sh([1; 20]), ..out }], 0)?,
+	] {
+		assert_ne!(changed, base);
+	}
+	// This is why the fee limit of `btc-bip84-v1` depends on true input amounts.
+	assert_eq!(hash(2, 0, &[a, input(21)], &[out, out], 0)?, base);
+	Ok(())
+}
+
+#[test]
+fn amounts_are_checked() -> Result {
+	let new = |inputs: &[u64], outputs: &[u64]| {
+		let inputs: Vec<_> = inputs.iter().copied().map(input).collect();
+		let outputs: Vec<_> = outputs.iter().copied().map(output).collect();
+		Transaction::new(2, 0, &inputs, &outputs).map(|tx| tx.fee())
+	};
+	assert_eq!(new(&[10, 20], &[5, 22]), Ok(3));
+	assert_eq!(new(&[MAX_MONEY], &[MAX_MONEY]), Ok(0));
+	assert_eq!(new(&[], &[1]), Err(Error::InvalidLength));
+	assert_eq!(new(&[1], &[]), Err(Error::InvalidLength));
+	let over = MAX_MONEY.saturating_add(1);
+	for (inputs, outputs) in [
+		(&[over][..], &[1][..]),
+		(&[MAX_MONEY, 1], &[1]),
+		(&[u64::MAX, 2], &[1]),
+		(&[MAX_MONEY], &[over]),
+		(&[MAX_MONEY], &[u64::MAX, 2]),
+		(&[10, 20], &[31]),
+	] {
+		assert_eq!(new(inputs, outputs), Err(Error::LimitExceeded), "{inputs:?} {outputs:?}");
+	}
+	Ok(())
+}
+
+#[test]
+fn ecdsa_signature_range() -> Result {
+	let half = unhex("7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0")?;
+	let above_half = unhex("7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a1")?;
+	let order = unhex("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141")?;
+	let below_order = unhex("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140")?;
+	assert!(EcdsaSignature::new(below_order, half).is_ok());
+	for (r, s) in [([0; 32], half), (order, half), (half, [0; 32]), (half, above_half)] {
+		assert_eq!(EcdsaSignature::new(r, s), Err(Error::InvalidSignature));
+	}
+	Ok(())
+}
+
+#[test]
+fn der_matches_libsecp256k1() -> Result {
+	let (inputs, outputs) = ([input(1)], [output(1)]);
+	let tx = Transaction::new(2, 0, &inputs, &outputs)?;
+	// Every number of leading zero bytes, with the next bit set and clear.
+	for zeros in 0..32_usize {
+		for (first, rest) in [(0x7f, 0xff), (0x80, 0), (1, 0)] {
+			let mut r = [0; 32];
+			for (position, byte) in r.iter_mut().skip(zeros).enumerate() {
+				*byte = if position == 0 { first } else { rest };
+			}
+			let mut s = r;
+			*s.first_mut().ok_or("s")? &= 0x3f;
+			*s.last_mut().ok_or("s")? |= 1;
+			let signature = EcdsaSignature::new(r, s)?;
+			let der = secp256k1::ecdsa::Signature::from_compact(&[r, s].concat())
+				.map_err(text)?
+				.serialize_der();
+			let witness = Witness::P2wpkh { signature, public_key: [2; 33] };
+			let mut buf = vec![0; tx.signed_len(&[witness])?];
+			tx.encode_signed(&[witness], &mut buf)?;
+			let mut expected = vec![2, u8::try_from(der.len())?.saturating_add(1)];
+			expected.extend_from_slice(&der);
+			expected.extend_from_slice(&[1, 33]);
+			expected.extend_from_slice(&[2; 33]);
+			expected.extend_from_slice(&[0; 4]);
+			assert!(buf.ends_with(&expected), "{}", hex(&r));
+		}
+	}
+	Ok(())
+}
+
+#[test]
+fn counts_use_compact_sizes() -> Result {
+	let inputs = [input(1)];
+	for (count, size) in [(252, 1), (253, 3), (65_535, 3), (65_536, 5)] {
+		let outputs = vec![output(0); count];
+		let tx = Transaction::new(2, 0, &inputs, &outputs)?;
+		let signature = EcdsaSignature::new([1; 32], [1; 32])?;
+		let witness = Witness::P2wpkh { signature, public_key: [2; 33] };
+		let mut raw = vec![0; tx.signed_len(&[witness])?];
+		tx.encode_signed(&[witness], &mut raw)?;
+		// After version, marker, flag, and one input.
+		let prefix = raw.get(48..).and_then(|rest| rest.get(..size)).ok_or("prefix")?;
+		let expected = match size {
+			1 => vec![u8::try_from(count)?],
+			3 => [&[0xfd][..], &u16::try_from(count)?.to_le_bytes()].concat(),
+			_ => [&[0xfe][..], &u32::try_from(count)?.to_le_bytes()].concat(),
+		};
+		assert_eq!(prefix, expected);
+		// 48 bytes before the count, 31 per output, 107 of witness, and 4 of lock time.
+		let len = count.checked_mul(31).and_then(|n| n.checked_add(size)?.checked_add(159));
+		assert_eq!(Some(raw.len()), len);
 	}
 	Ok(())
 }
